@@ -11,8 +11,9 @@ import random
 
 # ========== 导入核心模块 ==========
 from xiyou_story_system import (
-    REALMS, MAPS, NODES, PEACHES, MATERIALS, EQUIP_RECIPES, ENEMIES,
-    karma_tier, KARMA_MIN, KARMA_MAX, classify_choice,
+    REALMS, MAPS, NODES, PEACHES, MATERIALS, MATERIAL_INFO,
+    EQUIP_RECIPES, ENEMIES, karma_tier, KARMA_MIN, KARMA_MAX,
+    classify_choice,
 )
 from start_ui import render_start_screen, render_save_panel, auto_save
 
@@ -215,6 +216,216 @@ def get_openworld_reply(user_msg: str):
     return content, prompt_tokens, completion_tokens
 
 
+# ==========================================================
+# 西游顾问：只回答游戏内事件 / 装备获取 / 下一步建议
+# ==========================================================
+ADVISOR_SYSTEM_PROMPT = """你是《西游·猴王出世》养成游戏内置的「西游顾问」。
+【你的职责】
+只回答与本游戏有关的问题，包括：当前剧情与选项、境界突破、地图解锁、
+材料获取、敌人掉落、装备锻造、蟠桃效果、战斗与修炼机制、下一步该做什么。
+
+【回答规则】
+1. 严格依据用户提供的【当前游戏数据】和游戏设定作答，不得编造不存在的
+   装备、材料、敌人、剧情节点、数值或掉落。数据里没有的内容，直接说
+   "游戏中暂无相关信息，建议你先在据点/历练页查看"，不要猜测。
+2. 当玩家问"我想获得某装备/某材料，接下来该做什么"时，要给出可执行步骤：
+   - 需要哪些材料、各需要多少；
+   - 每种材料在哪张地图、打哪个敌人掉落（数据中有掉落区间就写区间）；
+   - 是否需要先达到对应境界、解锁对应地图；
+   - 材料够了之后到「炼宝」页锻造；
+   - 如果是突破/主线卡住，说明先去哪个地图、攒多少灵气、找哪个剧情。
+3. 玩家问与游戏无关的话题（闲聊、写代码、现实常识、其他游戏等），
+   礼貌拒绝并把话题引回游戏，例如："这个问题不在我能解答的范围内，
+   我只熟悉本游戏的剧情和养成玩法。"
+4. 回答简短、条理清楚，优先用分点，一般不超过 150 字；不要剧透
+   尚未解锁的剧情和装备。
+5. 不要替玩家做决定、不要声称已经帮玩家获得物品或推进剧情，你只提供建议。"""
+
+
+def build_advisor_context():
+    """把玩家当前的真实游戏状态拼成给 AI 的事实上下文。"""
+    s = st.session_state
+    lines = []
+
+    # 境界 / 灵气 / 善恶 / 天数
+    ri = int(s.get("realm_idx", 0))
+    realm = REALMS[min(ri, len(REALMS) - 1)]
+    lines.append(
+        f"当前境界：{realm['name']}（气血{realm['hp']} 攻击{realm['atk']} "
+        f"防御{realm['def']}，突破需灵气{realm['need_qi']}，"
+        f"每秒灵气{realm['qi_per_sec']}）；"
+        f"当前灵气：{int(s.get('qi', 0))}；"
+        f"善恶值：{s.get('morality', 0)}；游戏天数：{s.get('game_day', 1)}。"
+    )
+
+    # 地图与解锁
+    unlocked = s.get("unlocked_maps", set())
+    cur_id = s.get("current_map", "huaguoshan")
+    cur = MAPS.get(cur_id, {})
+    lines.append(
+        f"当前所在地图：{cur.get('name', cur_id)}"
+        f"（{cur.get('desc', '')}）；"
+        f"已解锁：{'、'.join(MAPS[m]['name'] for m in unlocked if m in MAPS) or '无'}。"
+    )
+    map_info = []
+    for mid, m in MAPS.items():
+        map_info.append(
+            f"{m['name']}（需{REALMS[m['realm_idx']]['name']}，"
+            f"入口剧情{m.get('entry_node')}）"
+        )
+    lines.append("全部地图及解锁境界：" + "；".join(map_info) + "。")
+
+    # 当前剧情节点与选项
+    nid = s.get("current_story_node")
+    if nid in NODES:
+        node = NODES[nid]
+        opts = "；".join(
+            f"{c.get('key')}.{c.get('text')}" for c in node.get("choices", [])
+        )
+        lines.append(f"当前剧情：{node.get('title')}，可选：{opts}。")
+    if s.get("story_page") == "story":
+        lines.append("玩家正处于剧情选择页。")
+
+    # 材料 / 蟠桃 / 装备
+    mats = s.get("materials", {})
+    have = [f"{k}×{v}" for k, v in mats.items() if v]
+    lines.append("持有材料：" + ("、".join(have) if have else "无"))
+    peaches = s.get("peaches", {})
+    phave = [f"{k}×{v}" for k, v in peaches.items() if v]
+    lines.append("持有蟠桃：" + ("、".join(phave) if phave else "无"))
+    equip = s.get("equip", {})
+    eq_have = [f"{slot}={item}" for slot, item in equip.items() if item]
+    lines.append("已装备：" + ("、".join(eq_have) if eq_have else "无"))
+
+    # 装备配方 + 材料产地
+    recipe_lines = []
+    for name, r in EQUIP_RECIPES.items():
+        parts = []
+        for mat, num in r.get("materials", {}).items():
+            src = MATERIAL_INFO.get(mat, {}).get("from", [])
+            parts.append(
+                f"{mat}×{num}（产地：{'、'.join(src) if src else '未知'}）"
+            )
+        recipe_lines.append(
+            f"- {name}【{r.get('type')}】攻击+{r.get('atk')} "
+            f"防御+{r.get('def')}，需要：{'，'.join(parts)}"
+        )
+    lines.append("全部装备配方：\n" + "\n".join(recipe_lines))
+
+    # 敌人与掉落
+    enemy_lines = []
+    for mid, m in MAPS.items():
+        drops = []
+        for en in m.get("enemies", []):
+            e = ENEMIES.get(en, {})
+            ds = "、".join(
+                f"{k}×{v[0]}-{v[1]}" if isinstance(v, tuple) else f"{k}×{v}"
+                for k, v in e.get("drop", {}).items()
+            )
+            drops.append(
+                f"{en}（气血{e.get('hp')} 攻击{e.get('atk')} "
+                f"防御{e.get('def')}，掉落：{ds or '无'}）"
+            )
+        enemy_lines.append(f"- {m['name']}：{'；'.join(drops)}")
+    lines.append("各地图敌人与掉落：\n" + "\n".join(enemy_lines))
+
+    # 三打白骨精支线的当前场景
+    if s.get("game_mode") == "三打白骨精·经典支线":
+        scene = SCENE_DATA.get(s.get("current_scene"), {})
+        if scene:
+            lines.append(
+                f"当前支线「三打白骨精」：{scene.get('title')}，"
+                f"剧情：{scene.get('text')}"
+            )
+
+    return "\n".join(lines)
+
+
+def ask_advisor(user_text: str):
+    """调用 AI 顾问，返回 (回答, 输入token, 输出token)。"""
+    history = st.session_state.setdefault("ai_chat_history", [])
+    messages = [
+        {"role": "system",
+         "content": ADVISOR_SYSTEM_PROMPT + "\n\n【当前游戏数据】\n"
+         + build_advisor_context()}
+    ]
+    # 只带最近 8 轮，避免上下文过长
+    messages.extend(history[-8:])
+    messages.append({"role": "user", "content": user_text})
+
+    resp = client.chat.completions.create(
+        model=os.getenv("ADVISOR_MODEL") or "doubao-seed-evolving",
+        messages=messages,
+        max_tokens=500,
+        temperature=0.3,
+    )
+    content = resp.choices[0].message.content
+    pt = resp.usage.prompt_tokens
+    ct = resp.usage.completion_tokens
+    return content, pt, ct
+
+
+def render_advisor_sidebar():
+    """常驻侧边栏：可收起/展开，历史记录保存在 session_state。"""
+    if "ai_panel_open" not in st.session_state:
+        st.session_state.ai_panel_open = False
+    if "ai_chat_history" not in st.session_state:
+        st.session_state.ai_chat_history = []
+
+    with st.sidebar:
+        st.markdown("### 🤖 西游顾问")
+        st.caption("只回答剧情、装备材料、下一步怎么玩")
+
+        if st.button(
+            "收起对话" if st.session_state.ai_panel_open else "打开顾问",
+            key="ai_toggle_btn",
+            use_container_width=True,
+        ):
+            st.session_state.ai_panel_open = not st.session_state.ai_panel_open
+            st.rerun()
+
+        if not st.session_state.ai_panel_open:
+            st.info("顾问已收起。点上面的按钮展开，对话记录会保留。")
+            if st.session_state.ai_chat_history:
+                st.caption(
+                    f"已有 {len(st.session_state.ai_chat_history)} 条对话记录"
+                )
+            return
+
+        history = st.session_state.ai_chat_history
+        for msg in history:
+            with st.chat_message(msg["role"]):
+                st.write(msg["content"])
+
+        with st.form("ai_advisor_form", clear_on_submit=True):
+            q = st.text_input(
+                "问顾问：例如「我想获得兽骨短棍，接下来该做什么？」",
+                key="ai_advisor_input",
+                label_visibility="collapsed",
+            )
+            submitted = st.form_submit_button("发送", use_container_width=True)
+
+        if submitted and q.strip():
+            history.append({"role": "user", "content": q.strip()})
+            with st.spinner("顾问正在查游戏数据…"):
+                try:
+                    ans, pt, ct = ask_advisor(q.strip())
+                except Exception as exc:
+                    ans = (
+                        "顾问暂时连不上模型，稍后再试。"
+                        f"（{type(exc).__name__}: {exc}）"
+                    )
+                    pt = ct = 0
+            history.append({"role": "assistant", "content": ans})
+            st.session_state.total_prompt += pt
+            st.session_state.total_completion += ct
+            st.rerun()
+
+        if st.button("清空对话记录", key="ai_clear_btn"):
+            st.session_state.ai_chat_history = []
+            st.rerun()
+
+
 # ---------------- 页面配置 ----------------
 st.set_page_config(
     page_title="西游·猴王出世",
@@ -303,9 +514,16 @@ if "battle_log" not in st.session_state:
     st.session_state.battle_log = []
 
 # ========== 开始界面拦截 ==========
+# 读档时 player_name 因输入框已创建而被暂存；在任何控件创建前消费掉。
+if "_pending_player_name" in st.session_state:
+    st.session_state["player_name"] = st.session_state.pop("_pending_player_name")
+
 if not st.session_state.get("started"):
     render_start_screen()
     st.stop()
+
+# ========== 常驻 AI 顾问侧边栏（切地图/标签/模式都不关闭） ==========
+render_advisor_sidebar()
 
 # ---------------- 模式选择 ----------------
 mode = st.radio(
@@ -872,4 +1090,3 @@ if st.session_state.get("started"):
 
 # ---------------- Token统计 ----------------
 st.info(f"输入Token：{st.session_state.total_prompt}｜输出Token：{st.session_state.total_completion}")
-#（注：内容由AI生成）

@@ -40,6 +40,7 @@ SAVE_KEYS = [
     "current_map", "current_story_node", "unlocked_maps", "story_page",
     "current_scene", "free_chat_history", "openworld_history",
     "total_prompt", "total_completion", "qa_cache",
+    "ai_chat_history", "ai_panel_open",
 ]
 
 DEFAULT_STATE = {
@@ -356,6 +357,11 @@ def apply_save(data):
     for key, value in data.items():
         if key in ("saved_at", "saved_iso", "version"):
             continue
+        if key == "player_name":
+            # player_name 是「道号」输入框的 widget key，本轮输入框已经创建，
+            # 不能在创建之后直接赋值。先暂存，等下一轮渲染、输入框创建前写入。
+            st.session_state["_pending_player_name"] = value
+            continue
         if key == "unlocked_maps":
             value = set(value)
         st.session_state[key] = value
@@ -364,6 +370,13 @@ def apply_save(data):
     if not st.session_state.get("story_page"):
         st.session_state["story_page"] = "map"
     return True
+
+
+def _apply_pending_player_name():
+    """在道号输入框创建之前，把读档保存的道号写进去。"""
+    pending = st.session_state.pop("_pending_player_name", None)
+    if pending is not None:
+        st.session_state["player_name"] = pending
 
 
 def auto_save(state=None):
@@ -378,10 +391,16 @@ def auto_save(state=None):
 def reset_game_state():
     """新的一世：清空养成进度，保留道号。"""
     keep_name = st.session_state.get("player_name", "孙悟空")
+    # player_name 由道号输入框持有，本轮已创建，不能 pop 后再赋值。
     for key in list(DEFAULT_STATE.keys()):
+        if key == "player_name":
+            continue
         st.session_state.pop(key, None)
-    st.session_state.update(DEFAULT_STATE)
-    st.session_state["player_name"] = keep_name
+    st.session_state.update(
+        {k: v for k, v in DEFAULT_STATE.items() if k != "player_name"}
+    )
+    if "player_name" not in st.session_state:
+        st.session_state["player_name"] = keep_name
     st.session_state["started"] = True
     st.session_state["show_save_panel"] = False
     st.session_state["story_page"] = "map"
@@ -432,6 +451,9 @@ def render_start_screen():
     <div class="start-divider"><span class="line"></span><span class="diamond"></span><span class="line"></span></div>
     <div class="start-slogan">山高自有客行路，水深自有渡船人</div>
     """, unsafe_allow_html=True)
+
+    # 读档写入的道号必须在输入框创建之前放进 session_state
+    _apply_pending_player_name()
 
     st.text_input(
         "道号",
