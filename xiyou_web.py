@@ -12,7 +12,7 @@ import random
 # ========== 导入核心模块 ==========
 from xiyou_story_system import (
     REALMS, MAPS, NODES, PEACHES, MATERIALS, EQUIP_RECIPES, ENEMIES,
-    karma_tier, KARMA_MIN, KARMA_MAX,
+    karma_tier, KARMA_MIN, KARMA_MAX, classify_choice,
 )
 from start_ui import render_start_screen, render_save_panel, auto_save
 
@@ -340,6 +340,50 @@ with st.expander("📁 存档管理", expanded=False):
 st.divider()
 
 # ==================== 主线：猴王出世·完整养成系统 ====================
+def apply_story_choice(choice):
+    """结算一次剧情选择：善恶值 + 奖励 + 回执 + 推进节点。
+    按钮点击和 AI 自由输入都走这里，保证结果一致。"""
+    # 1) 善恶值（限制在 -100 ~ 100）
+    st.session_state.morality = max(
+        -100, min(100, st.session_state.morality + choice["morality"])
+    )
+
+    # 2) 发奖：材料 / 蟠桃 / 灵气
+    reward = choice.get("reward") or {}
+    got = []
+    for mat, num in reward.get("materials", {}).items():
+        st.session_state.materials[mat] = \
+            st.session_state.materials.get(mat, 0) + num
+        got.append(f"{mat}×{num}")
+    for peach, num in reward.get("peaches", {}).items():
+        st.session_state.peaches[peach] = \
+            st.session_state.peaches.get(peach, 0) + num
+        got.append(f"{peach}×{num}")
+    if reward.get("qi"):
+        st.session_state.qi += reward["qi"]
+        got.append(f"灵气 +{reward['qi']}")
+
+    # 3) 回执文本
+    tier_name, _ = karma_tier(st.session_state.morality)
+    st.session_state.story_say = (
+        f"{choice.get('say', '')}\n\n"
+        f"善恶值 {choice['morality']:+d} → {st.session_state.morality}（{tier_name}）"
+    )
+    st.session_state.story_got = got
+    if choice.get("battle"):
+        st.session_state.story_say += "\n\n⚔ 此战可在「历练」页完成。"
+
+    # 4) 推进到下一节点
+    st.session_state.current_story_node = choice["next"]
+    if choice["next"] is None:
+        st.session_state.story_page = "map"
+
+    # 5) 按境界解锁地图
+    for mid, m in MAPS.items():
+        if st.session_state.realm_idx >= m["realm_idx"]:
+            st.session_state.unlocked_maps.add(mid)
+
+
 if st.session_state.game_mode == "猴王出世·养成剧情（主线）":
 
     # ---------- 剧情页 ----------
@@ -375,49 +419,51 @@ if st.session_state.game_mode == "猴王出世·养成剧情（主线）":
                 st.success("获得：" + "、".join(last_got))
                 st.session_state.story_got = None
 
+            # ---------- 自由输入（放在选项上方）：AI 只负责归类为 A/B/C ----------
             st.divider()
+            st.caption("💬 直接说你想怎么做，AI 会判断最接近下面哪一项")
+            with st.form(key=f"free_{node_id}", clear_on_submit=True):
+                txt = st.text_input(
+                    "例如：跪下来求他原谅 / 先看看四周 / 直接动手",
+                    label_visibility="collapsed",
+                )
+                submitted = st.form_submit_button("确认行动", use_container_width=True)
+
+            if submitted:
+                if not txt.strip():
+                    st.warning("请先输入你想做的事。")
+                else:
+                    with st.spinner("正在理解你的意思…"):
+                        key = classify_choice(
+                            txt,
+                            node["options"],
+                            api_key=os.getenv("ARK_API_KEY"),
+                            base_url=os.getenv("ARK_BASE_URL")
+                            or "https://ark.cn-beijing.volces.com/api/v3",
+                            model=os.getenv("STORY_CLASSIFY_MODEL")
+                            or os.getenv("OPENAI_MODEL")
+                            or "doubao-seed-1-6-250615",
+                        )
+                    if key is None:
+                        st.warning(
+                            "没能听懂你的意思。换个说法，或者直接点下面的选项。"
+                        )
+                    else:
+                        picked = next(
+                            (c for c in node["choices"] if c["key"] == key), None
+                        )
+                        if picked is not None:
+                            apply_story_choice(picked)
+                            st.rerun()
+
+            # ---------- 固定选项 ----------
+            st.divider()
+            st.caption("🎯 或者直接点选一项")
             for i, choice in enumerate(node["choices"]):
                 if st.button(choice["text"], key=f"ch_{i}", use_container_width=True):
-                    # 1) 善恶值（限制在 -100 ~ 100）
-                    st.session_state.morality = max(
-                        -100, min(100, st.session_state.morality + choice["morality"])
-                    )
-
-                    # 2) 发奖：材料 / 蟠桃 / 灵气
-                    reward = choice.get("reward") or {}
-                    got = []
-                    for mat, num in reward.get("materials", {}).items():
-                        st.session_state.materials[mat] = \
-                            st.session_state.materials.get(mat, 0) + num
-                        got.append(f"{mat}×{num}")
-                    for peach, num in reward.get("peaches", {}).items():
-                        st.session_state.peaches[peach] = \
-                            st.session_state.peaches.get(peach, 0) + num
-                        got.append(f"{peach}×{num}")
-                    if reward.get("qi"):
-                        st.session_state.qi += reward["qi"]
-                        got.append(f"灵气 +{reward['qi']}")
-
-                    # 3) 回执文本
-                    tier_name, _ = karma_tier(st.session_state.morality)
-                    st.session_state.story_say = (
-                        f"{choice.get('say', '')}\n\n"
-                        f"善恶值 {choice['morality']:+d} → {st.session_state.morality}（{tier_name}）"
-                    )
-                    st.session_state.story_got = got
-                    if choice.get("battle"):
-                        st.session_state.story_say += "\n\n⚔ 此战可在「历练」页完成。"
-
-                    # 4) 推进到下一节点
-                    st.session_state.current_story_node = choice["next"]
-                    if choice["next"] is None:
-                        st.session_state.story_page = "map"
-
-                    # 5) 按境界解锁地图
-                    for mid, m in MAPS.items():
-                        if st.session_state.realm_idx >= m["realm_idx"]:
-                            st.session_state.unlocked_maps.add(mid)
+                    apply_story_choice(choice)
                     st.rerun()
+
             st.divider()
             if st.button("返回据点"):
                 st.session_state.story_page = "map"
