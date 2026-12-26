@@ -1,2 +1,17 @@
-__pycache__
-save*.json
+.env
+__pycache__/
+*.pyc
+.venv/
+venv/
+save1.json
+save2.json
+save3.json
+.idea/
+# 个人作业与练习文件
+IST25046*.ipynb
+sample.ipynb
+111.py
+See you python.py
+# 旧版本与数据模型
+data/
+models/
