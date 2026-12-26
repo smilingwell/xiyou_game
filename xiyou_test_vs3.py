@@ -9,6 +9,66 @@ import os
 import json
 from openai import OpenAI
 from dotenv import load_dotenv
+# ========== 全局界面样式优化 ==========
+st.markdown("""
+<style>
+/* 全局基础字体与文字颜色 */
+html, body, [class*="css"]  {
+    font-size: 18px;
+    color: #222222;
+}
+
+/* 限制内容最大宽度，避免大屏文字过散 */
+.block-container {
+    max-width: 900px;
+    padding-top: 2rem;
+    padding-bottom: 3rem;
+}
+
+/* 标题放大加粗 */
+h1, h2, h3 {
+    font-weight: 700;
+    color: #111111;
+    margin-bottom: 1rem;
+}
+h1 { font-size: 2.2rem; }
+h2 { font-size: 1.8rem; }
+h3 { font-size: 1.4rem; }
+
+/* 剧情文本行高与字号 */
+[data-testid="stMarkdownContainer"] p {
+    line-height: 1.8;
+    font-size: 17px;
+    color: #222222;
+}
+
+/* 按钮放大，更易点击 */
+.stButton > button {
+    width: 100%;
+    padding: 0.6rem 1rem;
+    font-size: 16px;
+    border-radius: 8px;
+}
+
+/* 单选选项文字放大 */
+.stRadio label {
+    font-size: 17px;
+    color: #222222;
+}
+
+/* 输入框文字放大 */
+.stTextInput input {
+    font-size: 17px;
+    padding: 0.6rem 0.8rem;
+}
+
+/* 分割线更柔和 */
+hr {
+    margin: 1.5rem 0;
+    border-color: #dddddd;
+}
+</style>
+""", unsafe_allow_html=True)
 
 load_dotenv()
 SAVE_SLOTS = ["save1.json", "save2.json", "save3.json"]
