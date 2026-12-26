@@ -15,6 +15,7 @@
 """
 
 import os
+import random
 import re
 
 # ==========================================================
@@ -43,7 +44,7 @@ MAPS = {
     },
     "lingtai": {
         "name": "灵台方寸山",
-        "realm": 3,
+        "realm": 2,
         "desc": "西牛贺洲仙山，山中自有斜月三星洞。",
         "materials": ["灵木", "妖丹", "仙露"],
         "enemies": ["守山灵兽", "师兄幻影", "山精"],
@@ -105,6 +106,20 @@ LOCKED_MAPS = [
     "鹰愁涧", "高老庄", "流沙河", "火焰山",
     "女儿国", "车迟国", "狮驼岭", "比丘国",
 ]
+
+# 进下一张地图，除了境界够，还要前一段剧情已经走完。
+# 值 = 必须已经走完（选过选项）的剧情节点 id；None 表示开局就开。
+MAP_UNLOCK_STORY = {
+    "huaguoshan": None,
+    "nanshanbu": "hgs_hai",      # 花果山：造筏出海
+    "lingtai": "ns_qiaofu",      # 南赡部洲：樵夫指路
+    "donghai": "hgs_huishi",     # 学成归来，打完混世魔王
+    "difu": "dh_longgong",       # 龙宫取宝之后
+    "nantianmen": "df_xiaoming", # 地府销簿之后
+    "pantaoyuan": "tt_qitian",   # 封了齐天大圣，才派去管桃园
+    "doushuaigong": "tt_pantao", # 蟠桃园之后
+    "lingxiao": "tt_doushuai",   # 兜率宫盗丹之后
+}
 
 # ==========================================================
 # 二、善恶值
@@ -1081,15 +1096,17 @@ def _resolve_choice(st, state, node_id, key):
 
 # ---------- 1) 境界表 ----------
 # (境界名, 气血上限, 真元上限, 攻击, 防御, 突破所需灵气, 每秒灵气)
+# 现在灵气只来自「打坐」和少量战斗，所以数值整体压小：
+# 第 7 项是「每个时辰」的灵气产出（1 天 = 12 时辰）。
 _REALM_STATS = [
-    ("凡胎", 300, 20, 30, 12, 100, 0.5),
-    ("开灵", 500, 40, 60, 25, 300, 1.0),
-    ("炼气", 800, 80, 110, 45, 800, 1.6),
-    ("筑基", 1200, 140, 190, 80, 2000, 2.4),
-    ("金丹", 1800, 220, 320, 130, 5000, 3.5),
-    ("地仙", 2600, 320, 520, 200, 12000, 5.0),
-    ("天仙", 3600, 450, 850, 300, 30000, 7.0),
-    ("金仙", 5000, 600, 1400, 450, 999999, 10.0),
+    ("凡胎", 120, 20, 5, 1, 100, 1),
+    ("开灵", 200, 40, 9, 3, 240, 2),
+    ("炼气", 320, 80, 16, 6, 480, 3),
+    ("筑基", 500, 140, 28, 11, 900, 5),
+    ("金丹", 800, 220, 46, 18, 1600, 8),
+    ("地仙", 1200, 320, 72, 28, 3000, 12),
+    ("天仙", 1800, 450, 110, 42, 6000, 18),
+    ("金仙", 2800, 600, 165, 60, 999999, 25),
 ]
 
 REALMS = []
@@ -1102,8 +1119,13 @@ for _i, (_n, _hp, _mp, _atk, _df, _need, _rate) in enumerate(_REALM_STATS):
         "atk": _atk,
         "def": _df,
         "need_qi": _need,
-        "qi_per_sec": _rate,
+        "qi_per_shichen": _rate,
+        "qi_per_sec": _rate,   # 兼容旧字段名
     })
+
+# 每个时辰的灵气产出，单独导出一份方便网页直接用
+QI_PER_SHICHEN = [r["qi_per_shichen"] for r in REALMS]
+SHICHEN_PER_DAY = 12
 
 REALM_INDEX = {r["name"]: r["realm_idx"] for r in REALMS}
 
@@ -1154,33 +1176,188 @@ MATERIAL_INFO = _build_material_info()
 MATERIALS = {name: v["desc"] for name, v in MATERIAL_INFO.items()}
 MATERIAL_NAMES = list(MATERIALS.keys())
 
-# ---------- 4) 敌人表 ----------
-# 按所属地图境界放大属性，掉落材料就用该地图的三种材料。
+# ---------- 4) 探索区域 + 敌人表 ----------
+# 每张大地图拆成若干小地点（区域）。每个区域：
+#   - 有 2 种小怪（刷材料）
+#   - 探索进度满 100% 才能挑战首领
+#   - 首领打赢后解锁「一键扫荡」
+# 注意：花果山的小怪一律不是猴群（猴群是自己人），改成山魈、野猪、妖狼之类。
+AREAS = {
+    # ---------- 花果山（凡胎~炼气）----------
+    "hgs_qianping": {
+        "name": "水帘洞前坪", "map": "huaguoshan", "realm": 0,
+        "desc": "水帘洞外的平坝，猴群平日在此嬉闹。近来总有野物来抢果子。",
+        "mobs": ["野山魈", "山间野猪"], "boss": "山魈王",
+        "materials": ["兽骨", "灵木"],
+    },
+    "hgs_jian": {
+        "name": "花果山涧", "map": "huaguoshan", "realm": 1,
+        "desc": "涧水从崖上跌下来，两岸多狼窝，夜里有绿眼睛。",
+        "mobs": ["山涧妖狼", "溪畔毒蛇"], "boss": "妖狼王",
+        "materials": ["兽骨", "灵石"],
+    },
+    "hgs_heifeng": {
+        "name": "黑风林", "map": "huaguoshan", "realm": 1,
+        "desc": "林子密得看不见天，虫豸成团，风一过就有腥气。",
+        "mobs": ["林间毒虫", "黑风小妖"], "boss": "黑风老妖",
+        "materials": ["灵木", "妖丹"],
+    },
+    "hgs_houdian": {
+        "name": "水帘洞后殿", "map": "huaguoshan", "realm": 2,
+        "desc": "本该是猴群安身之处，如今被外来的魔王占了，石床上坐着一个三丈高的影子。",
+        "mobs": ["魔王亲兵", "洞中石魅"], "boss": "混世魔王",
+        "materials": ["兽骨", "妖丹", "灵石"],
+    },
+
+    # ---------- 南赡部洲（炼气）----------
+    "ns_chengguo": {
+        "name": "人间城郭", "map": "nanshanbu", "realm": 2,
+        "desc": "集市喧闹，人也杂。强人、恶徒混在人群里，专挑落单的下手。",
+        "mobs": ["剪径强人", "市井恶徒"], "boss": "山贼头目",
+        "materials": ["麻布", "铁砂"],
+    },
+    "ns_huangshan": {
+        "name": "荒山野岭", "map": "nanshanbu", "realm": 2,
+        "desc": "出城往西，路越走越窄，山里不太平。",
+        "mobs": ["荒山野狼", "拦路山精"], "boss": "荒山老怪",
+        "materials": ["铁砂", "灵石"],
+    },
+
+    # ---------- 灵台方寸山（炼气~筑基）----------
+    "lt_shanjiao": {
+        "name": "方寸山脚", "map": "lingtai", "realm": 2,
+        "desc": "山路尽头就是斜月三星洞。山门口常有山精窥探，还有一个不肯报名字的道人拦在路上。",
+        "mobs": ["山精", "灵鹤"], "boss": "神秘道人",
+        "materials": ["灵木", "仙露"],
+    },
+    "lt_neimen": {
+        "name": "三星洞内门", "map": "lingtai", "realm": 3,
+        "desc": "内门里有师兄的幻影，也有护山的灵兽，走过这一段才算真的入门。",
+        "mobs": ["守洞道童", "师兄幻影"], "boss": "护山灵兽",
+        "materials": ["妖丹", "仙露"],
+    },
+
+    # ---------- 东海龙宫（金丹）----------
+    "dh_haikou": {
+        "name": "东海入海口", "map": "donghai", "realm": 4,
+        "desc": "海水在这里分成两层，往下走，光是绿的。",
+        "mobs": ["巡海夜叉", "虾兵蟹将"], "boss": "鼍龙",
+        "materials": ["精铁", "鲛珠"],
+    },
+    "dh_shuijing": {
+        "name": "水晶宫正殿", "map": "donghai", "realm": 4,
+        "desc": "珊瑚为柱，水晶为阶。龙王坐在上头，案上摆着几件不肯给人的兵器。",
+        "mobs": ["龙宫卫士", "珊瑚精"], "boss": "东海龙王敖广",
+        "materials": ["龙鳞", "鲛珠"],
+    },
+
+    # ---------- 幽冥界（金丹）----------
+    "df_huangquan": {
+        "name": "黄泉路", "map": "difu", "realm": 4,
+        "desc": "路两边没有灯，只有鬼火一点点飘。",
+        "mobs": ["孤魂野鬼", "阴兵"], "boss": "黑白无常",
+        "materials": ["阴铁", "鬼火"],
+    },
+    "df_senluo": {
+        "name": "森罗殿", "map": "difu", "realm": 4,
+        "desc": "十殿阎君分坐两旁，案上摊着厚厚一摞簿子。",
+        "mobs": ["牛头马面", "勾魂鬼使"], "boss": "秦广王",
+        "materials": ["生死簿残页", "阴铁"],
+    },
+
+    # ---------- 天庭（地仙~金仙）----------
+    "tt_nantianmen": {
+        "name": "南天门", "map": "nantianmen", "realm": 5,
+        "desc": "金光万道，瑞气千条。门前的天丁按着兵器，看你的眼神像看一只畜生。",
+        "mobs": ["天丁", "巡天力士"], "boss": "增长天王",
+        "materials": ["天罡石", "云纹绸"],
+    },
+    "pt_yuan": {
+        "name": "蟠桃园", "map": "pantaoyuan", "realm": 6,
+        "desc": "三千六百株桃树，前中后三园。园里只有你，和一个总在打瞌睡的土地。",
+        "mobs": ["守园力士", "园中土地"], "boss": "蟠桃树精",
+        "materials": ["桃胶", "仙桃核"],
+    },
+    "ds_danfang": {
+        "name": "兜率宫丹房", "map": "doushuaigong", "realm": 6,
+        "desc": "八卦炉的火日夜不熄，五个葫芦挂在炉边。",
+        "mobs": ["看炉童子", "金银二角"], "boss": "炉中火灵",
+        "materials": ["丹沙", "九转丹屑"],
+    },
+    "lx_tongming": {
+        "name": "通明殿", "map": "lingxiao", "realm": 7,
+        "desc": "三十六员雷将列阵，殿外的云都被杀气压低了。",
+        "mobs": ["雷部天将", "天兵"], "boss": "二郎神",
+        "materials": ["星辰砂", "天庭金铁"],
+    },
+}
+
+AREAS_BY_MAP = {}
+for _aid, _a in AREAS.items():
+    AREAS_BY_MAP.setdefault(_a["map"], []).append(_aid)
+
+# 让 MAPS["enemies"] 跟着区域走（旧字段还被顾问上下文用着）
+for _mid, _aids in AREAS_BY_MAP.items():
+    _names = []
+    for _aid in _aids:
+        _names.extend(AREAS[_aid]["mobs"])
+        _names.append(AREAS[_aid]["boss"])
+    MAPS[_mid]["enemies"] = _names
+    MAPS[_mid]["areas"] = list(_aids)
+
+
 def _build_enemies():
+    """小怪 5~6 下打死，首领血厚但打得动。数值按区域境界换算。"""
     table = {}
-    for _mid, _m in MAPS.items():
-        realm = _m["realm"]
-        base = 1.0 + realm * 1.6
-        tiers = [(1, 2), (2, 4), (3, 6)]   # 同一张图里越靠后越强、掉落越多
-        for i, name in enumerate(_m["enemies"]):
-            if name in table:
+    for _aid, _a in AREAS.items():
+        k = REALMS[_a["realm"]]["atk"]
+        mats = _a["materials"]
+        for _i, _mob in enumerate(_a["mobs"]):
+            if _mob in table:
                 continue
-            mult = base * (1.0 + i * 0.35)
-            lo, hi = tiers[i] if i < len(tiers) else (1, 2)
-            drop = {}
-            for j, mat in enumerate(_m["materials"]):
-                drop[mat] = (lo, hi + j)
-            table[name] = {
-                "name": name,
-                "map": _m["name"],
-                "map_id": _mid,
-                "realm": realm,
-                "hp": int(300 * mult),
-                "atk": int(30 * mult),
-                "def": int(12 * mult),
-                "exp": int(120 * mult),
+            drop = {mats[0]: (1, 2)}
+            if len(mats) > 1:
+                drop[mats[1]] = (0, 1)
+            table[_mob] = {
+                "name": _mob, "map": MAPS[_a["map"]]["name"], "map_id": _a["map"],
+                "area": _a["name"], "area_id": _aid, "realm": _a["realm"],
+                "hp": max(12, int(k * 5.2)),
+                "atk": max(1, int(k * 0.45)),
+                "def": max(0, int(k * 0.06)),
+                "qi": max(1, int(k * 0.4)),
+                "boss": False,
                 "drop": drop,
             }
+        _boss = _a["boss"]
+        if _boss not in table:
+            drop = {}
+            for _j, _m in enumerate(mats):
+                drop[_m] = (3, 6 - _j) if _j < 3 else (1, 3)
+            table[_boss] = {
+                "name": _boss, "map": MAPS[_a["map"]]["name"], "map_id": _a["map"],
+                "area": _a["name"], "area_id": _aid, "realm": _a["realm"],
+                "hp": max(60, int(k * 26)),
+                "atk": max(2, int(k * 0.8)),
+                "def": max(0, int(k * 0.12)),
+                "qi": max(5, int(k * 3)),
+                "boss": True,
+                "drop": drop,
+            }
+    # 剧情里点名要打、但不在区域首领位上的
+    _extra = {
+        "天兵大阵": (7, 3200, 175, 85),
+        "巨灵神": (5, 900, 60, 30),
+        "哪吒": (5, 1100, 70, 35),
+    }
+    for _n, (_r, _hp, _atk, _df) in _extra.items():
+        if _n in table:
+            continue
+        table[_n] = {
+            "name": _n, "map": "天庭", "map_id": "nantianmen", "area": "剧情",
+            "area_id": None, "realm": _r, "hp": _hp, "atk": _atk, "def": _df,
+            "qi": 50, "boss": True,
+            "drop": {"天罡石": (2, 4), "仙玉": (1, 2)},
+        }
     return table
 
 
@@ -1211,55 +1388,109 @@ PEACHES = {
 }
 PEACH_NAMES = list(PEACHES.keys())
 
-# ---------- 6) 装备配方 ----------
-# type 必须是 xiyou_web.py 里 equip 的三个槽位：武器 / 护甲 / 饰品
-EQUIP_RECIPES = {
-    "兽骨短棍": {
-        "type": "武器", "realm": 0, "atk": 45, "def": 0,
-        "materials": {"灵木": 3, "兽骨": 2},
-        "desc": "水帘洞后山削出来的第一根棍子。",
+# ---------- 6) 装备配方：每个境界一整套（武器 / 护甲 / 饰品）----------
+# 同一张配方反复炼，每次随机出凡品 / 良品 / 珍品。
+# 数值是「凡品」基础值，良品 ×1.25、珍品 ×1.60。
+_EQUIP_SETS = {
+    0: {
+        "武器": ("兽骨短棍", 8, 0, {"兽骨": 3, "灵木": 2}, "水帘洞后山削出来的第一根棍子。"),
+        "护甲": ("兽骨护腕", 0, 4, {"兽骨": 4, "灵木": 3}, "几根兽骨用藤条缠紧，挡得住野物一抓。"),
+        "饰品": ("兽牙坠", 2, 2, {"兽骨": 2, "灵石": 1}, "磨尖的兽牙串在草绳上。"),
     },
-    "兽骨护腕": {
-        "type": "护甲", "realm": 0, "atk": 6, "def": 30,
-        "materials": {"兽骨": 6, "灵木": 2},
-        "desc": "几根兽骨用藤条缠紧，挡得住山猴一抓。",
+    1: {
+        "武器": ("妖狼爪棒", 14, 1, {"兽骨": 4, "妖丹": 1}, "狼骨做柄，爪尖镶在棒头。"),
+        "护甲": ("狼皮护腰", 1, 7, {"兽骨": 5, "灵木": 4}, "整张狼皮裹住腰腹，腥味很重。"),
+        "饰品": ("狼牙串", 3, 3, {"妖丹": 2, "灵石": 3}, "六枚狼牙，走一步响一下。"),
     },
-    "铁砂短棒": {
-        "type": "武器", "realm": 2, "atk": 110, "def": 4,
-        "materials": {"铁砂": 5, "灵木": 4, "麻布": 2},
-        "desc": "铁砂灌进木棒，沉手，也压得住。",
+    2: {
+        "武器": ("铁砂短棒", 24, 2, {"铁砂": 4, "灵木": 4}, "铁砂灌进木棒，沉手，也压得住。"),
+        "护甲": ("麻布软甲", 2, 12, {"麻布": 5, "兽骨": 3}, "十几层麻布纳成，刀砍进去会滞一下。"),
+        "饰品": ("铁砂护符", 5, 5, {"铁砂": 3, "灵石": 4}, "巴掌大的铁片，用红线系在腕上。"),
     },
-    "妖丹护符": {
-        "type": "饰品", "realm": 3, "atk": 40, "def": 25,
-        "materials": {"妖丹": 3, "仙露": 1, "灵木": 2},
-        "desc": "把妖丹封在灵木牌里，走动时有一点凉意。",
+    3: {
+        "武器": ("仙露木杖", 40, 4, {"灵木": 6, "仙露": 2}, "灵木浸过仙露，握着有凉意。"),
+        "护甲": ("妖丹甲", 4, 20, {"妖丹": 5, "麻布": 5}, "五枚妖丹嵌进布甲，光在里头转。"),
+        "饰品": ("妖丹灵坠", 9, 9, {"仙露": 3, "妖丹": 3}, "妖丹磨成坠子，靠近火会发亮。"),
     },
-    "鲛珠坠": {
-        "type": "饰品", "realm": 4, "atk": 60, "def": 45,
-        "materials": {"鲛珠": 4, "龙鳞": 2},
-        "desc": "鲛人泪凝成的珠子，遇水不沉。",
+    4: {
+        "武器": ("精铁盘龙棍", 66, 6, {"精铁": 6, "龙鳞": 3}, "棍身盘着龙纹，一挥就有水声。"),
+        "护甲": ("龙鳞甲", 6, 34, {"龙鳞": 6, "阴铁": 4}, "鳞片叠成，箭射上去会滑开。"),
+        "饰品": ("鲛珠坠", 14, 14, {"鲛珠": 5, "妖丹": 4}, "鲛人泪凝成的珠子，遇水不沉。"),
     },
-    "阴铁甲": {
-        "type": "护甲", "realm": 4, "atk": 20, "def": 130,
-        "materials": {"阴铁": 8, "鬼火": 2, "麻布": 4},
-        "desc": "阴铁打的软甲，穿在身上，身后就没有影子。",
+    5: {
+        "武器": ("天罡战棍", 104, 10, {"天罡石": 6, "云纹绸": 4}, "天罡石嵌进棍头，举起来时云会散开。"),
+        "护甲": ("云纹仙袍", 10, 52, {"云纹绸": 6, "仙玉": 3}, "云纹绸裁的袍子，风从袖口过去，不沾尘。"),
+        "饰品": ("仙玉冠", 22, 22, {"仙玉": 5, "天罡石": 4}, "冠上有一点白气，常年不散。"),
     },
-    "天罡战棍": {
-        "type": "武器", "realm": 5, "atk": 380, "def": 30,
-        "materials": {"天罡石": 6, "云纹绸": 4, "仙玉": 2},
-        "desc": "天罡石嵌进棍头，举起来时云会散开。",
+    6: {
+        "武器": ("蟠桃木棍", 158, 15, {"桃胶": 6, "仙桃核": 4}, "桃木做柄，胶封棍身，越打越沉。"),
+        "护甲": ("桃胶道袍", 15, 78, {"仙桃核": 5, "丹沙": 4}, "桃胶把布浸得又硬又韧。"),
+        "饰品": ("九转丹珠", 32, 32, {"九转丹屑": 4, "桃胶": 4}, "丹屑团成的珠子，贴身是温的。"),
     },
-    "云纹仙袍": {
-        "type": "护甲", "realm": 5, "atk": 40, "def": 300,
-        "materials": {"云纹绸": 6, "仙玉": 3},
-        "desc": "云纹绸裁的袍子，风从袖口过去，不沾尘。",
-    },
-    "星辰冠": {
-        "type": "饰品", "realm": 7, "atk": 200, "def": 200,
-        "materials": {"星辰砂": 6, "天庭金铁": 4, "九转丹屑": 3},
-        "desc": "冠上细碎星光，夜里看像是有人在里头鼓捣火。",
+    7: {
+        "武器": ("星辰金箍棒", 238, 22, {"星辰砂": 8, "天庭金铁": 6}, "星辰砂熔进金铁，棒上像有夜。"),
+        "护甲": ("天庭金甲", 22, 118, {"天庭金铁": 8, "御赐锦缎": 6}, "天庭金铁打的甲，御赐锦缎衬里。"),
+        "饰品": ("星辰冠", 45, 45, {"九转丹屑": 6, "星辰砂": 6}, "冠上细碎星光，夜里看像有人在里头鼓捣火。"),
     },
 }
+
+# 锻造等级：用签到值学。level 0 = 还没学。
+FORGE_TIERS = [
+    {"level": 1, "name": "入门锻造术", "cost": 100, "realms": [0, 1, 2],
+     "desc": "会打粗木骨器，凡胎到炼气的装备都能自己动手。"},
+    {"level": 2, "name": "精锻术", "cost": 300, "realms": [3, 4],
+     "desc": "能控火候，筑基、金丹的甲兵都炼得出来。"},
+    {"level": 3, "name": "仙锻术", "cost": 800, "realms": [5, 6],
+     "desc": "以灵气代炭，地仙、天仙之器可成。"},
+    {"level": 4, "name": "天锻术", "cost": 1500, "realms": [7],
+     "desc": "星辰入炉，金仙之器只此一门。"},
+]
+
+# 品质：凡品 89%、良品 10%、珍品 1%
+QUALITY_TABLE = {
+    "凡品": {"prob": 0.89, "mult": 1.00, "color": "#8a8a8a"},
+    "良品": {"prob": 0.10, "mult": 1.25, "color": "#2e9e4f"},
+    "珍品": {"prob": 0.01, "mult": 1.60, "color": "#c9971a"},
+}
+QUALITY_ORDER = ["凡品", "良品", "珍品"]
+
+
+def roll_quality(good_streak=0, epic_streak=0):
+    """掷品质。good_streak=连续没出良品次数，epic_streak=连续没出珍品次数。
+    带一点保底，免得运气差刷到崩。"""
+    p_epic, p_good = QUALITY_TABLE["珍品"]["prob"], QUALITY_TABLE["良品"]["prob"]
+    if epic_streak >= 49:
+        p_epic = 1.0
+    elif epic_streak >= 29:
+        p_epic = 0.03
+    if good_streak >= 9:
+        p_good = min(0.45, p_good * 2)
+    r = random.random()
+    if r < p_epic:
+        return "珍品"
+    if r < p_epic + p_good:
+        return "良品"
+    return "凡品"
+
+
+EQUIP_RECIPES = {}
+for _realm, _slots in _EQUIP_SETS.items():
+    _need_level = 1
+    for _t in FORGE_TIERS:
+        if _realm in _t["realms"]:
+            _need_level = _t["level"]
+            break
+    for _slot, (_nm, _atk, _df, _mats, _desc) in _slots.items():
+        EQUIP_RECIPES[_nm] = {
+            "name": _nm,
+            "type": _slot,
+            "realm": _realm,
+            "atk": _atk,
+            "def": _df,
+            "materials": _mats,
+            "desc": _desc,
+            "forge_level": _need_level,
+        }
 EQUIP_NAMES = list(EQUIP_RECIPES.keys())
 
 # ---------- 7) 给每个剧情节点补 choices ----------
@@ -1289,6 +1520,18 @@ def _build_choices():
 
 _build_choices()
 
+# ---------- 9) 剧情门槛微调 ----------
+# 按现在的节奏：花果山练到开灵 → 出海；南赡部洲炼气 → 上方寸山；
+# 学成回来（筑基）打混世魔王 → 金丹才下龙宫、进地府。
+_NODE_REALM_FIX = {
+    "lt_shanmen": 2, "lt_zajian": 2, "lt_sangeng": 2, "lt_biantong": 2,
+    "hgs_huishi": 3,
+    "tt_qitian": 5,
+}
+for _nid, _r in _NODE_REALM_FIX.items():
+    if _nid in NODES:
+        NODES[_nid]["realm"] = _r
+
 # ---------- 8) 查询小工具（找不到就返回 None，不报错） ----------
 def get_material(name):
     """材料详细资料（不是描述字符串）"""
@@ -1305,6 +1548,16 @@ def get_enemy(name):
 
 def get_recipe(name):
     return EQUIP_RECIPES.get(name)
+
+
+def map_story_ready(done_nodes, map_id):
+    """剧情上能不能去这张图（境界另算）。"""
+    need = MAP_UNLOCK_STORY.get(map_id)
+    return need is None or need in set(done_nodes or ())
+
+
+def get_area(area_id):
+    return AREAS.get(area_id)
 
 
 def can_craft(state, recipe_name):

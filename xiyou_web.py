@@ -1,5 +1,5 @@
 # xiyou_web.py
-# Version 3.5.0 西游·猴王出世｜完整养成系统
+# Version 4.0.0 西游·猴王出世｜时辰制 · 区域探索 · 品质锻造
 # 新增：历练战斗、炼宝锻造、行囊管理、人物修炼跳天、图鉴系统
 
 import streamlit as st
@@ -12,8 +12,10 @@ import random
 # ========== 导入核心模块 ==========
 from xiyou_story_system import (
     REALMS, MAPS, NODES, PEACHES, MATERIALS, MATERIAL_INFO,
-    EQUIP_RECIPES, ENEMIES, karma_tier, KARMA_MIN, KARMA_MAX,
-    classify_choice,
+    EQUIP_RECIPES, ENEMIES, AREAS, AREAS_BY_MAP,
+    QUALITY_TABLE, QUALITY_ORDER, FORGE_TIERS, QI_PER_SHICHEN,
+    SHICHEN_PER_DAY, roll_quality, MAP_UNLOCK_STORY, map_story_ready, LOCKED_MAPS,
+    karma_tier, KARMA_MIN, KARMA_MAX, classify_choice,
 )
 from start_ui import render_start_screen, render_save_panel, auto_save
 
@@ -230,10 +232,11 @@ ADVISOR_SYSTEM_PROMPT = """你是《西游·猴王出世》养成游戏内置的
    "游戏中暂无相关信息，建议你先在据点/历练页查看"，不要猜测。
 2. 当玩家问"我想获得某装备/某材料，接下来该做什么"时，要给出可执行步骤：
    - 需要哪些材料、各需要多少；
-   - 每种材料在哪张地图、打哪个敌人掉落（数据中有掉落区间就写区间）；
-   - 是否需要先达到对应境界、解锁对应地图；
-   - 材料够了之后到「炼宝」页锻造；
-   - 如果是突破/主线卡住，说明先去哪个地图、攒多少灵气、找哪个剧情。
+   - 每种材料在哪张地图的哪个区域、打哪个敌人掉落（数据中有掉落区间就写区间）；
+   - 是否要先习得对应等级的锻造术（用签到值学）、境界和地图是否够；
+   - 区域探索进度是否到 100%（到了才能挑战首领，打赢才能一键扫荡）；
+   - 材料够了之后到「炼宝」页炼制，每次随机凡品/良品/珍品；
+   - 如果是突破/主线卡住，说明先打坐攒灵气、或去哪个地图走哪段剧情。
 3. 玩家问与游戏无关的话题（闲聊、写代码、现实常识、其他游戏等），
    礼貌拒绝并把话题引回游戏，例如："这个问题不在我能解答的范围内，
    我只熟悉本游戏的剧情和养成玩法。"
@@ -253,9 +256,16 @@ def build_advisor_context():
     lines.append(
         f"当前境界：{realm['name']}（气血{realm['hp']} 攻击{realm['atk']} "
         f"防御{realm['def']}，突破需灵气{realm['need_qi']}，"
-        f"每秒灵气{realm['qi_per_sec']}）；"
+        f"打坐每时辰产灵气{realm.get('qi_per_shichen')}）；"
         f"当前灵气：{int(s.get('qi', 0))}；"
-        f"善恶值：{s.get('morality', 0)}；游戏天数：{s.get('game_day', 1)}。"
+        f"善恶值：{s.get('morality', 0)}；"
+        f"游戏时间：第{s.get('game_day', 1)}天，累计{s.get('shichen', 0)}时辰。"
+    )
+
+    lines.append(
+        f"时间规则：1天=12时辰；剧情每个选项花1时辰且不给灵气；"
+        f"探索一次1时辰（进度+10~15%）、挑战首领2时辰、扫荡5时辰；"
+        f"灵气只来自打坐与战斗。"
     )
 
     # 地图与解锁
@@ -294,8 +304,28 @@ def build_advisor_context():
     phave = [f"{k}×{v}" for k, v in peaches.items() if v]
     lines.append("持有蟠桃：" + ("、".join(phave) if phave else "无"))
     equip = s.get("equip", {})
-    eq_have = [f"{slot}={item}" for slot, item in equip.items() if item]
+    eq_have = [
+        f"{slot}=【{it.get('quality')}】{it.get('name')}（攻+{it.get('atk')} 防+{it.get('def')}）"
+        for slot, it in equip.items() if it
+    ]
     lines.append("已装备：" + ("、".join(eq_have) if eq_have else "无"))
+    lines.append(
+        "锻造：当前锻造术等级 %s，签到值 %s；品质概率 凡品89%%/良品10%%/珍品1%%。"
+        % (s.get("forge_level", 0), s.get("sign_points", 0))
+    )
+
+    # 探索进度
+    prog = s.get("area_progress", {})
+    cleared = s.get("area_boss_cleared", set())
+    area_lines = []
+    for aid, a in AREAS.items():
+        p = int(prog.get(aid, 0))
+        mark = "已清剿" if aid in cleared else ("首领可战" if p >= 100 else f"探索{p}%")
+        area_lines.append(
+            f"{a['name']}（{MAPS[a['map']]['name']}，需{REALMS[a['realm']]['name']}，"
+            f"{mark}，小怪：{'、'.join(a['mobs'])}，首领：{a['boss']}）"
+        )
+    lines.append("各区域状态：" + "；".join(area_lines) + "。")
 
     # 装备配方 + 材料产地
     recipe_lines = []
@@ -468,6 +498,8 @@ if "qi" not in st.session_state:
     st.session_state.qi = 0
 if "morality" not in st.session_state:
     st.session_state.morality = 0
+if "shichen" not in st.session_state:
+    st.session_state.shichen = 0          # 总时辰，1 天 = 12 时辰
 if "game_day" not in st.session_state:
     st.session_state.game_day = 1
 if "today_signed" not in st.session_state:
@@ -486,6 +518,18 @@ if "sign_points" not in st.session_state:
     st.session_state.sign_points = 0
 if "equip" not in st.session_state:
     st.session_state.equip = {"武器": None, "护甲": None, "饰品": None}
+if "equip_bag" not in st.session_state:
+    st.session_state.equip_bag = []        # 已炼成的装备（可重复，按品质不同）
+if "forge_level" not in st.session_state:
+    st.session_state.forge_level = 0       # 0 = 还没学锻造术
+if "craft_pity" not in st.session_state:
+    st.session_state.craft_pity = {"good": 0, "epic": 0}
+if "area_progress" not in st.session_state:
+    st.session_state.area_progress = {}    # area_id -> 探索进度 0~100
+if "area_boss_cleared" not in st.session_state:
+    st.session_state.area_boss_cleared = []  # 已通过首领的区域，解锁扫荡
+if "done_nodes" not in st.session_state:
+    st.session_state.done_nodes = []       # 已经做过选择的剧情节点
 if "story_page" not in st.session_state:
     st.session_state.story_page = "map"
 if "main_tab" not in st.session_state:
@@ -501,7 +545,25 @@ for _peach in PEACHES:
 for _slot in ("武器", "护甲", "饰品"):
     if _slot not in st.session_state.equip:
         st.session_state.equip[_slot] = None
+    # 旧存档里装备存的是名字字符串，这里转成带品质的字典
+    _old = st.session_state.equip[_slot]
+    if isinstance(_old, str):
+        _r = EQUIP_RECIPES.get(_old)
+        st.session_state.equip[_slot] = {
+            "name": _old,
+            "quality": "凡品",
+            "slot": _slot,
+            "atk": _r["atk"] if _r else 0,
+            "def": _r["def"] if _r else 0,
+        }
+if isinstance(st.session_state.get("unlocked_maps"), list):
+    st.session_state.unlocked_maps = set(st.session_state.unlocked_maps)
+if isinstance(st.session_state.get("area_boss_cleared"), list):
+    st.session_state.area_boss_cleared = set(st.session_state.area_boss_cleared)
+if isinstance(st.session_state.get("done_nodes"), list):
+    st.session_state.done_nodes = set(st.session_state.done_nodes)
 st.session_state.realm_idx = min(int(st.session_state.realm_idx), len(REALMS) - 1)
+st.session_state.game_day = int(st.session_state.shichen) // SHICHEN_PER_DAY + 1
 
 # 战斗状态
 if "battle_state" not in st.session_state:
@@ -510,8 +572,81 @@ if "current_enemy_name" not in st.session_state:
     st.session_state.current_enemy_name = ""
 if "enemy_hp" not in st.session_state:
     st.session_state.enemy_hp = 0
+if "player_hp" not in st.session_state:
+    st.session_state.player_hp = 0
+if "battle_kind" not in st.session_state:
+    st.session_state.battle_kind = "mob"    # mob / boss / sweep
+if "battle_area" not in st.session_state:
+    st.session_state.battle_area = None
 if "battle_log" not in st.session_state:
     st.session_state.battle_log = []
+
+
+# ========== 时间 / 属性小工具 ==========
+def tick_time(n=1):
+    """推进时辰。1 天 = 12 时辰。"""
+    st.session_state.shichen = int(st.session_state.get("shichen", 0)) + n
+    st.session_state.game_day = st.session_state.shichen // SHICHEN_PER_DAY + 1
+
+
+def qi_per_shichen():
+    ri = min(int(st.session_state.realm_idx), len(QI_PER_SHICHEN) - 1)
+    rate = QI_PER_SHICHEN[ri]
+    buff = st.session_state.get("peach_buff")
+    if buff:
+        rate *= buff.get("rate", 1)
+    return rate
+
+
+def player_stats():
+    """玩家当前攻防血（含装备品质加成 + 善恶修正）。"""
+    realm = REALMS[st.session_state.realm_idx]
+    eq_atk = sum((it or {}).get("atk", 0) for it in st.session_state.equip.values())
+    eq_def = sum((it or {}).get("def", 0) for it in st.session_state.equip.values())
+    mor = st.session_state.morality
+    if mor <= -60:
+        atk_mod, def_mod = 0.10, -0.08
+    elif mor <= -20:
+        atk_mod, def_mod = 0.06, -0.04
+    elif mor <= 19:
+        atk_mod, def_mod = 0.0, 0.0
+    elif mor <= 59:
+        atk_mod, def_mod = 0.0, 0.05
+    else:
+        atk_mod, def_mod = -0.06, 0.10
+    return {
+        "hp": realm["hp"],
+        "atk": max(1, int((realm["atk"] + eq_atk) * (1 + atk_mod))),
+        "def": max(0, int((realm["def"] + eq_def) * (1 + def_mod))),
+        "eq_atk": eq_atk,
+        "eq_def": eq_def,
+    }
+
+
+def next_pending_node(map_id):
+    """这张图上第一段还没走过的剧情。"""
+    for nid, node in NODES.items():
+        if node.get("map") == map_id and nid not in st.session_state.done_nodes:
+            return nid
+    return MAPS[map_id]["entry_node"]
+
+
+def add_materials(drops):
+    got = []
+    for mat, num in drops.items():
+        if num > 0:
+            st.session_state.materials[mat] = st.session_state.materials.get(mat, 0) + num
+            got.append(f"{mat}×{num}")
+    return got
+
+
+def roll_drops(enemy):
+    drops = {}
+    for mat, rng in enemy.get("drop", {}).items():
+        n = random.randint(rng[0], rng[1]) if isinstance(rng, (tuple, list)) else int(rng)
+        if n > 0:
+            drops[mat] = drops.get(mat, 0) + n
+    return drops
 
 # ========== 开始界面拦截 ==========
 # 读档时 player_name 因输入框已创建而被暂存；在任何控件创建前消费掉。
@@ -559,14 +694,18 @@ st.divider()
 
 # ==================== 主线：猴王出世·完整养成系统 ====================
 def apply_story_choice(choice):
-    """结算一次剧情选择：善恶值 + 奖励 + 回执 + 推进节点。
-    按钮点击和 AI 自由输入都走这里，保证结果一致。"""
+    """结算一次剧情选择：善恶值 + 物品 + 回执 + 推进节点。
+    按钮点击和 AI 自由输入都走这里，保证结果一致。
+    剧情不产灵气，只花 1 个时辰。"""
+    # 0) 耗时：一个选择 = 一个时辰
+    tick_time(1)
+
     # 1) 善恶值（限制在 -100 ~ 100）
     st.session_state.morality = max(
         -100, min(100, st.session_state.morality + choice["morality"])
     )
 
-    # 2) 发奖：材料 / 蟠桃 / 灵气
+    # 2) 发奖：只发材料 / 蟠桃，灵气一律不给（灵气只能靠打坐和战斗）
     reward = choice.get("reward") or {}
     got = []
     for mat, num in reward.get("materials", {}).items():
@@ -577,30 +716,82 @@ def apply_story_choice(choice):
         st.session_state.peaches[peach] = \
             st.session_state.peaches.get(peach, 0) + num
         got.append(f"{peach}×{num}")
-    if reward.get("qi"):
-        st.session_state.qi += reward["qi"]
-        got.append(f"灵气 +{reward['qi']}")
 
     # 3) 回执文本
     tier_name, _ = karma_tier(st.session_state.morality)
     st.session_state.story_say = (
         f"{choice.get('say', '')}\n\n"
         f"善恶值 {choice['morality']:+d} → {st.session_state.morality}（{tier_name}）"
+        f"　·　耗时 1 时辰"
     )
     st.session_state.story_got = got
     if choice.get("battle"):
-        st.session_state.story_say += "\n\n⚔ 此战可在「历练」页完成。"
+        st.session_state.story_say += "\n\n⚔ 此战可在「历练」对应的区域完成。"
 
-    # 4) 推进到下一节点
-    st.session_state.current_story_node = choice["next"]
-    if choice["next"] is None:
+    # 4) 记录已走完的节点，推进到下一节点
+    st.session_state.done_nodes.add(st.session_state.current_story_node)
+    nxt = choice["next"]
+    st.session_state.current_story_node = nxt
+    if nxt is None:
         st.session_state.story_page = "map"
+    else:
+        nxt_map = NODES.get(nxt, {}).get("map")
+        if nxt_map and nxt_map != st.session_state.current_map:
+            # 下一段在别处，先回据点换地图，不自动瞬移
+            st.session_state.story_page = "map"
+            st.session_state.story_say += (
+                f"\n\n下一段在【{MAPS[nxt_map]['name']}】，"
+                f"回据点选那张地图再进去。"
+            )
 
-    # 5) 按境界解锁地图
+    # 5) 解锁地图：境界够 + 前一段剧情走完
     for mid, m in MAPS.items():
-        if st.session_state.realm_idx >= m["realm_idx"]:
+        if (st.session_state.realm_idx >= m["realm_idx"]
+                and map_story_ready(st.session_state.done_nodes, mid)):
             st.session_state.unlocked_maps.add(mid)
 
+
+
+
+def start_battle(enemy_name, kind="mob", area=None):
+    """进入战斗：记录敌人、玩家当前气血、战斗类型。"""
+    e = ENEMIES[enemy_name]
+    st.session_state.current_enemy_name = enemy_name
+    st.session_state.enemy_hp = e["hp"]
+    st.session_state.player_hp = player_stats()["hp"]
+    st.session_state.battle_kind = kind
+    st.session_state.battle_area = area
+    st.session_state.battle_log = [f"遭遇了 {enemy_name}！"]
+    st.session_state.battle_state = "fighting"
+
+
+def finish_battle(win):
+    """结算战斗：掉落、灵气、首领首通解锁扫荡。"""
+    ename = st.session_state.current_enemy_name
+    e = ENEMIES[ename]
+    if win:
+        drops = roll_drops(e)
+        got = add_materials(drops)
+        qi_gain = int(e.get("qi", 0))
+        if qi_gain:
+            st.session_state.qi += qi_gain
+        st.session_state.battle_log.append(f"{ename} 被打倒了！")
+        if got:
+            st.session_state.battle_log.append("获得：" + "、".join(got))
+        if qi_gain:
+            st.session_state.battle_log.append(f"灵气 +{qi_gain}")
+        aid = st.session_state.battle_area
+        if st.session_state.battle_kind == "boss" and aid:
+            if aid not in st.session_state.area_boss_cleared:
+                st.session_state.area_boss_cleared.add(aid)
+                st.session_state.sign_points += 10
+                st.session_state.battle_log.append(
+                    f"「{AREAS[aid]['name']}」已清剿，解锁一键扫荡；签到值 +10。"
+                )
+    else:
+        st.session_state.battle_log.append("你被打倒在地。")
+        st.session_state.battle_log.append("回了据点调息，气血已复原。")
+    st.session_state.battle_state = "end"
 
 if st.session_state.game_mode == "猴王出世·养成剧情（主线）":
 
@@ -615,6 +806,21 @@ if st.session_state.game_mode == "猴王出世·养成剧情（主线）":
         else:
             node = NODES[node_id]
             st.subheader(f"📖 {node['title']}")
+
+            need_realm = int(node.get("realm", 0))
+            node_map = node.get("map")
+            blocked = []
+            if st.session_state.realm_idx < need_realm:
+                blocked.append(f"需境界【{REALMS[need_realm]['name']}】")
+            if node_map and node_map not in st.session_state.unlocked_maps:
+                blocked.append(f"需先抵达【{MAPS[node_map]['name']}】")
+            if blocked:
+                st.warning("这一段还接不上：" + "、".join(blocked) + "。")
+                st.caption("先去「人物」页打坐攒灵气突破，或去「历练」刷材料。")
+                if st.button("返回据点", use_container_width=True):
+                    st.session_state.story_page = "map"
+                    st.rerun()
+                st.stop()
 
             # 正文：NODES 里 text 是段落列表
             text = node["text"]
@@ -695,161 +901,326 @@ if st.session_state.game_mode == "猴王出世·养成剧情（主线）":
         with tab1:
             st.subheader("据点地图")
             realm_name = REALMS[st.session_state.realm_idx]["name"]
-            c1, c2, c3 = st.columns(3)
+            c1, c2, c3, c4 = st.columns(4)
             c1.metric("境界", realm_name)
             c2.metric("善恶", st.session_state.morality)
-            c3.metric("天数", st.session_state.game_day)
+            c3.metric("第几天", st.session_state.game_day)
+            c4.metric("今日第几时辰", st.session_state.shichen % SHICHEN_PER_DAY + 1)
 
             st.divider()
             cols = st.columns(3)
             map_keys = list(MAPS.keys())
             for i, mid in enumerate(map_keys):
                 m = MAPS[mid]
-                locked = mid not in st.session_state.unlocked_maps
+                realm_ok = st.session_state.realm_idx >= m["realm_idx"]
+                story_ok = map_story_ready(st.session_state.done_nodes, mid)
                 with cols[i % 3]:
-                    if locked:
+                    if not realm_ok:
                         st.button(
                             f"🔒 {m['name']}",
                             disabled=True,
-                            help=f"需【{REALMS[m['realm_idx']]['name']}】解锁"
+                            key=f"map_lk_{mid}",
+                            help=f"需【{REALMS[m['realm_idx']]['name']}】"
+                        )
+                    elif not story_ok:
+                        st.button(
+                            f"🔒 {m['name']}",
+                            disabled=True,
+                            key=f"map_lk_{mid}",
+                            help="前一段剧情还没走完"
                         )
                     else:
-                        if st.button(f"✅ {m['name']}"):
+                        st.session_state.unlocked_maps.add(mid)
+                        if st.button(f"✅ {m['name']}", key=f"map_go_{mid}"):
                             st.session_state.current_map = mid
-                            st.session_state.current_story_node = m["entry_node"]
+                            st.session_state.current_story_node = next_pending_node(mid)
                             st.rerun()
 
             st.divider()
-            st.info(f"**{MAPS[st.session_state.current_map]['name']}**\n\n{MAPS[st.session_state.current_map]['desc']}")
+            cur = MAPS[st.session_state.current_map]
+            st.info(f"**{cur['name']}**\n\n{cur['desc']}")
+
+            # 当前地图的小地点与探索进度
+            st.caption("此地小地点")
+            for aid in AREAS_BY_MAP.get(st.session_state.current_map, []):
+                a = AREAS[aid]
+                prog = st.session_state.area_progress.get(aid, 0)
+                cleared = aid in st.session_state.area_boss_cleared
+                tag = "已清剿" if cleared else ("首领可战" if prog >= 100 else f"探索 {prog}%")
+                st.write(f"· **{a['name']}** — {tag}")
+                st.caption(f"　{a['desc']}")
+
+            st.divider()
             if st.button("进入当前地点剧情", type="primary", use_container_width=True):
+                if st.session_state.current_story_node not in NODES:
+                    st.session_state.current_story_node = next_pending_node(
+                        st.session_state.current_map
+                    )
                 st.session_state.story_page = "story"
                 st.rerun()
+            st.caption("（还没开放的地点）" + "、".join(LOCKED_MAPS[:6]) + " …")
 
-        # ========== 2. 历练页 ==========
+        # ========== 2. 历练页：探索 → 首领 → 扫荡 ==========
         with tab2:
-            st.subheader("历练战斗")
-            m = MAPS[st.session_state.current_map]
+            st.subheader("历练 · 探索")
+            map_id = st.session_state.current_map
+            m = MAPS[map_id]
+            area_ids = AREAS_BY_MAP.get(map_id, [])
 
-            if st.session_state.battle_state == "idle":
-                if not m["enemies"]:
-                    st.info("此处暂无可历练的敌人")
-                else:
-                    st.caption(f"当前地点：{m['name']}")
-                    for ename in m["enemies"]:
-                        e = ENEMIES[ename]
-                        with st.container(border=True):
-                            col1, col2 = st.columns([3, 1])
-                            col1.write(f"**{ename}**")
-                            col1.caption(f"气血 {e['hp']} · 攻击 {e['atk']} · 防御 {e['def']}")
-                            if col2.button("挑战", key=f"fight_{ename}"):
-                                st.session_state.current_enemy_name = ename
-                                st.session_state.enemy_hp = e["hp"]
-                                st.session_state.battle_log = [f"遭遇了 {ename}！"]
-                                st.session_state.battle_state = "fighting"
-                                st.rerun()
-
-            elif st.session_state.battle_state == "fighting":
+            if st.session_state.battle_state == "fighting":
+                # ---------- 战斗中 ----------
                 ename = st.session_state.current_enemy_name
                 e = ENEMIES[ename]
+                ps = player_stats()
 
-                # 计算玩家属性
-                eq_atk = sum(EQUIP_RECIPES[item]["atk"] for item in st.session_state.equip.values() if item)
-                eq_def = sum(EQUIP_RECIPES[item]["def"] for item in st.session_state.equip.values() if item)
+                st.caption(f"⚔ 正在与【{ename}】交手　·　每回合 1 时辰")
+                c1, c2 = st.columns(2)
+                c1.metric("你的气血", f"{max(0, st.session_state.player_hp)}/{ps['hp']}")
+                c2.metric(f"{ename}气血", f"{max(0, st.session_state.enemy_hp)}/{e['hp']}")
+                st.caption(f"你的攻击 {ps['atk']}（装备 +{ps['eq_atk']}）　防御 {ps['def']}（装备 +{ps['eq_def']}）")
 
-                # 善恶修正
-                mor = st.session_state.morality
-                if mor <= -60:
-                    atk_mod, def_mod = 0.10, -0.08
-                elif mor <= -20:
-                    atk_mod, def_mod = 0.06, -0.04
-                elif mor <= 19:
-                    atk_mod, def_mod = 0.0, 0.0
-                elif mor <= 59:
-                    atk_mod, def_mod = 0.0, 0.05
-                else:
-                    atk_mod, def_mod = -0.06, 0.10
-
-                p_atk = int((REALMS[st.session_state.realm_idx]["atk"] + eq_atk) * (1 + atk_mod))
-                p_def = int((REALMS[st.session_state.realm_idx]["def"] + eq_def) * (1 + def_mod))
-                p_hp = REALMS[st.session_state.realm_idx]["hp"]
-
-                col1, col2 = st.columns(2)
-                col1.metric("你的气血", p_hp)
-                col2.metric(f"{ename}气血", st.session_state.enemy_hp)
-
-                st.divider()
-                st.caption("战斗日志")
                 log_html = "<div class='battle-log'>" + "".join(
-                    f"<p>{line}</p>" for line in st.session_state.battle_log[-10:]) + "</div>"
+                    f"<p>{line}</p>" for line in st.session_state.battle_log[-10:]
+                ) + "</div>"
                 st.markdown(log_html, unsafe_allow_html=True)
 
                 st.divider()
-                b1, b2, b3, b4 = st.columns(4)
-                if b1.button("普通攻击"):
-                    dmg = max(1, p_atk - e["def"])
+                b1, b2, b3 = st.columns(3)
+                if b1.button("出手攻击（1 时辰）", use_container_width=True):
+                    tick_time(1)
+                    dmg = max(1, ps["atk"] - e["def"])
                     st.session_state.enemy_hp -= dmg
                     st.session_state.battle_log.append(f"你一棒打出，造成 {dmg} 点伤害")
-
                     if st.session_state.enemy_hp <= 0:
-                        st.session_state.battle_log.append(f"{ename} 被打倒了！")
-                        # 掉落
-                        drops = {}
-                        for mat, rng in e["drop"].items():
-                            n = random.randint(rng[0], rng[1]) if isinstance(rng, tuple) else rng
-                            if n > 0:
-                                drops[mat] = n
-                                st.session_state.materials[mat] += n
-                        drop_str = "，".join(f"{k}×{v}" for k, v in drops.items())
-                        st.session_state.battle_log.append(f"获得：{drop_str}")
-                        st.session_state.battle_state = "end"
+                        finish_battle(True)
                     else:
-                        # 敌人反击
-                        dmg2 = max(1, e["atk"] - p_def)
+                        dmg2 = max(1, e["atk"] - ps["def"])
+                        st.session_state.player_hp -= dmg2
                         st.session_state.battle_log.append(f"{ename} 反击，你受到 {dmg2} 点伤害")
+                        if st.session_state.player_hp <= 0:
+                            finish_battle(False)
                     st.rerun()
 
-                if b2.button("调息回气"):
-                    st.session_state.battle_log.append("你调息片刻，稳住身形")
-                    dmg2 = max(1, e["atk"] - p_def)
+                if b2.button("调息回气（2 时辰）", use_container_width=True):
+                    tick_time(2)
+                    heal = int(ps["hp"] * 0.25)
+                    st.session_state.player_hp = min(ps["hp"], st.session_state.player_hp + heal)
+                    st.session_state.battle_log.append(f"你退半步调息，气血 +{heal}")
+                    dmg2 = max(1, e["atk"] - ps["def"])
+                    st.session_state.player_hp -= dmg2
                     st.session_state.battle_log.append(f"{ename} 趁机攻来，你受到 {dmg2} 点伤害")
+                    if st.session_state.player_hp <= 0:
+                        finish_battle(False)
                     st.rerun()
 
-                if b3.button("使用道具"):
-                    st.session_state.battle_log.append("暂无可用道具")
-                    st.rerun()
-
-                if b4.button("逃跑"):
-                    st.session_state.battle_log.append("你抽身退走")
+                if b3.button("抽身退走（1 时辰）", use_container_width=True):
+                    tick_time(1)
+                    st.session_state.battle_log.append("你抽身退走，没有恋战")
                     st.session_state.battle_state = "end"
                     st.rerun()
 
-            else:  # 战斗结束
-                for line in st.session_state.battle_log[-3:]:
+            elif st.session_state.battle_state == "end":
+                for line in st.session_state.battle_log[-4:]:
                     st.write(line)
                 st.divider()
-                if st.button("返回历练列表", use_container_width=True):
+                if st.button("回到区域列表", use_container_width=True):
                     st.session_state.battle_state = "idle"
                     st.session_state.battle_log = []
                     st.rerun()
 
+            else:
+                # ---------- 区域列表 ----------
+                st.caption(
+                    f"当前地点：{m['name']}　·　探索一次 1 时辰、挑战首领 2 时辰、扫荡 5 时辰"
+                )
+                msg = st.session_state.pop("explore_msg", None)
+                if msg:
+                    st.success(msg)
+                sweep_msg = st.session_state.pop("sweep_msg", None)
+                if sweep_msg:
+                    st.success(sweep_msg)
+
+                if not area_ids:
+                    st.info("此地暂无可历练之处。")
+                for aid in area_ids:
+                    a = AREAS[aid]
+                    prog = int(st.session_state.area_progress.get(aid, 0))
+                    cleared = aid in st.session_state.area_boss_cleared
+                    realm_ok = st.session_state.realm_idx >= a["realm"]
+
+                    with st.container(border=True):
+                        head = f"**{a['name']}**　需【{REALMS[a['realm']]['name']}】"
+                        if cleared:
+                            head += "　✅ 已清剿"
+                        st.write(head)
+                        st.caption(a["desc"])
+                        st.progress(prog / 100)
+                        st.caption(
+                            f"探索进度 {prog}%　·　小怪：{'、'.join(a['mobs'])}"
+                            f"　·　首领：{a['boss']}"
+                        )
+
+                        if not realm_ok:
+                            st.button(
+                                f"境界不足（需{REALMS[a['realm']]['name']}）",
+                                disabled=True, key=f"ar_lk_{aid}",
+                                use_container_width=True,
+                            )
+                            continue
+
+                        c1, c2, c3 = st.columns(3)
+                        if c1.button("探索一次（1 时辰）", key=f"ex_{aid}", use_container_width=True):
+                            tick_time(1)
+                            gain = random.randint(10, 15)
+                            st.session_state.area_progress[aid] = min(100, prog + gain)
+                            roll = random.random()
+                            if roll < 0.50:
+                                mob = random.choice(a["mobs"])
+                                st.session_state.explore_msg = (
+                                    f"探索 +{gain}%，半路撞上【{mob}】！"
+                                )
+                                start_battle(mob, kind="mob", area=aid)
+                            elif roll < 0.82:
+                                mat = random.choice(a["materials"])
+                                n = random.randint(1, 2)
+                                add_materials({mat: n})
+                                st.session_state.explore_msg = (
+                                    f"探索 +{gain}%，在草里捡到 {mat}×{n}。"
+                                )
+                            else:
+                                st.session_state.explore_msg = (
+                                    f"探索 +{gain}%，这一趟什么也没碰上。"
+                                )
+                            st.rerun()
+
+                        boss_ready = prog >= 100 and not cleared
+                        if c2.button(
+                            "挑战首领（2 时辰）", key=f"bs_{aid}",
+                            disabled=not boss_ready, use_container_width=True,
+                        ):
+                            tick_time(2)
+                            start_battle(a["boss"], kind="boss", area=aid)
+                            st.rerun()
+
+                        if c3.button(
+                            "一键扫荡（5 时辰）", key=f"sw_{aid}",
+                            disabled=not cleared, use_container_width=True,
+                        ):
+                            tick_time(5)
+                            drops = {}
+                            for mat in a["materials"]:
+                                drops[mat] = random.randint(2, 4)
+                            got = add_materials(drops)
+                            qi_gain = max(1, QI_PER_SHICHEN[st.session_state.realm_idx] * 2)
+                            st.session_state.qi += qi_gain
+                            st.session_state.sweep_msg = (
+                                f"扫荡完成：{'、'.join(got) or '空手'}　·　灵气 +{qi_gain}"
+                            )
+                            st.rerun()
+
+                        if not cleared and prog < 100:
+                            st.caption("探索进度满 100% 才能挑战首领。")
+
         # ========== 3. 炼宝页 ==========
         with tab3:
-            st.subheader("炼宝锻造")
-            for name, recipe in EQUIP_RECIPES.items():
-                with st.container(border=True):
-                    col1, col2 = st.columns([3, 1])
-                    col1.write(f"**{name}** 【{recipe['type']}】")
-                    col1.caption(f"攻击 +{recipe['atk']} · 防御 +{recipe['def']}")
-                    mat_str = "，".join(f"{k}×{v}" for k, v in recipe["materials"].items())
-                    col1.caption(f"材料：{mat_str}")
+            st.subheader("炼宝 · 锻造")
 
-                    can_forge = all(st.session_state.materials[k] >= v for k, v in recipe["materials"].items())
-                    if col2.button("炼制", key=f"forge_{name}", disabled=not can_forge):
-                        for k, v in recipe["materials"].items():
-                            st.session_state.materials[k] -= v
-                        st.session_state.equip[recipe["type"]] = name
-                        st.success(f"炼制成功！已装备 {name}")
-                        st.rerun()
+            cur_tier = next(
+                (t for t in FORGE_TIERS if t["level"] == st.session_state.forge_level), None
+            )
+            next_tier = next(
+                (t for t in FORGE_TIERS if t["level"] == st.session_state.forge_level + 1), None
+            )
+
+            if cur_tier:
+                st.success(f"已习得：**{cur_tier['name']}**（{cur_tier['desc']}）")
+            else:
+                st.warning("还没学过锻造术，无法自己炼器。")
+
+            if next_tier:
+                st.caption(
+                    f"下一阶：**{next_tier['name']}**　消耗签到值 {next_tier['cost']}　—　{next_tier['desc']}"
+                )
+                if st.button(
+                    f"学习「{next_tier['name']}」（签到值 {next_tier['cost']}）",
+                    disabled=st.session_state.sign_points < next_tier["cost"],
+                    use_container_width=True,
+                ):
+                    st.session_state.sign_points -= next_tier["cost"]
+                    st.session_state.forge_level = next_tier["level"]
+                    st.success(f"学会了「{next_tier['name']}」！")
+                    st.rerun()
+            else:
+                st.caption("锻造术已至顶阶。")
+            st.caption(f"当前签到值：{st.session_state.sign_points}")
+
+            st.divider()
+            st.caption("品质概率：凡品 89%　·　良品 10%（属性 ×1.25）　·　珍品 1%（属性 ×1.60）")
+            forge_msg = st.session_state.pop("forge_msg", None)
+            if forge_msg:
+                st.success(forge_msg)
+
+            for realm_idx in range(len(REALMS)):
+                recipes = [r for r in EQUIP_RECIPES.values() if r["realm"] == realm_idx]
+                if not recipes:
+                    continue
+                need_level = recipes[0]["forge_level"]
+                tier_name = next(
+                    (t["name"] for t in FORGE_TIERS if t["level"] == need_level), "入门锻造术"
+                )
+                with st.expander(
+                    f"【{REALMS[realm_idx]['name']}】套装　·　"
+                    + "、".join(r["name"] for r in recipes),
+                    expanded=(realm_idx == st.session_state.realm_idx),
+                ):
+                    if st.session_state.forge_level < need_level:
+                        st.info(f"需先习得「{tier_name}」")
+                        continue
+                    for r in recipes:
+                        col1, col2 = st.columns([3, 1])
+                        col1.write(f"**{r['name']}**【{r['type']}】")
+                        col1.caption(
+                            f"凡品：攻击 +{r['atk']}　防御 +{r['def']}　—　{r['desc']}"
+                        )
+                        mat_str = "，".join(f"{k}×{v}" for k, v in r["materials"].items())
+                        lack = [
+                            f"{k}缺{v - st.session_state.materials.get(k, 0)}"
+                            for k, v in r["materials"].items()
+                            if st.session_state.materials.get(k, 0) < v
+                        ]
+                        col1.caption(f"材料：{mat_str}" + (f"　（{'、'.join(lack)}）" if lack else ""))
+                        if col2.button("炼制", key=f"forge_{r['name']}", disabled=bool(lack)):
+                            for k, v in r["materials"].items():
+                                st.session_state.materials[k] -= v
+                            pity = st.session_state.craft_pity
+                            q = roll_quality(pity["good"], pity["epic"])
+                            if q == "凡品":
+                                pity["good"] += 1
+                                pity["epic"] += 1
+                            elif q == "良品":
+                                pity["good"] = 0
+                                pity["epic"] += 1
+                            else:
+                                pity["good"] = 0
+                                pity["epic"] = 0
+                            mult = QUALITY_TABLE[q]["mult"]
+                            item = {
+                                "name": r["name"],
+                                "quality": q,
+                                "slot": r["type"],
+                                "atk": int(round(r["atk"] * mult)),
+                                "def": int(round(r["def"] * mult)),
+                            }
+                            st.session_state.equip_bag.append(item)
+                            cur_eq = st.session_state.equip.get(r["type"])
+                            tip = f"炼成【{q}】{r['name']}　攻击 +{item['atk']}　防御 +{item['def']}"
+                            if cur_eq is None or (item["atk"] + item["def"]) > (
+                                cur_eq.get("atk", 0) + cur_eq.get("def", 0)
+                            ):
+                                st.session_state.equip[r["type"]] = item
+                                tip += "　→ 已自动装备"
+                            st.session_state.forge_msg = tip
+                            st.rerun()
 
         # ========== 4. 行囊页 ==========
         with tab4:
@@ -857,77 +1228,92 @@ if st.session_state.game_mode == "猴王出世·养成剧情（主线）":
             tab_mat, tab_peach, tab_equip = st.tabs(["材料", "蟠桃", "装备"])
 
             with tab_mat:
+                owns = {k: v for k, v in st.session_state.materials.items() if v}
+                if not owns:
+                    st.caption("还没有材料。去「历练」探索或打怪。")
                 for k, v in st.session_state.materials.items():
-                    with st.container():
-                        col1, col2 = st.columns([3, 1])
-                        col1.write(k)
-                        col2.write(f"×{v}")
+                    if v:
+                        st.write(f"{k}　×{v}")
 
             with tab_peach:
                 for name, cfg in PEACHES.items():
                     with st.container(border=True):
                         col1, col2, col3 = st.columns([2, 2, 1])
                         col1.write(f"**{name}**")
-                        col1.caption(f"灵气速度 ×{cfg['rate']}，持续 {cfg['duration']}秒")
+                        col1.caption(f"灵气产出 ×{cfg['rate']}，持续 {cfg['duration']} 秒")
                         col2.write(f"持有：{st.session_state.peaches[name]}")
-                        if col3.button("使用", key=f"use_{name}", disabled=st.session_state.peaches[name] <= 0):
+                        if col3.button("使用", key=f"use_{name}",
+                                        disabled=st.session_state.peaches[name] <= 0):
                             st.session_state.peaches[name] -= 1
                             st.session_state.peach_buff = {
-                                "name": name,
-                                "rate": cfg["rate"],
-                                "remain_sec": cfg["duration"]
+                                "name": name, "rate": cfg["rate"], "remain_sec": cfg["duration"]
                             }
                             st.success(f"使用了 {name}")
                             st.rerun()
 
             with tab_equip:
-                for slot, item in st.session_state.equip.items():
-                    with st.container():
-                        col1, col2 = st.columns([1, 3])
-                        col1.write(slot)
+                st.caption("当前装备")
+                for slot in ("武器", "护甲", "饰品"):
+                    item = st.session_state.equip.get(slot)
+                    with st.container(border=True):
                         if item:
-                            r = EQUIP_RECIPES[item]
-                            col2.write(f"**{item}** 攻+{r['atk']} 防+{r['def']}")
+                            color = QUALITY_TABLE[item["quality"]]["color"]
+                            st.markdown(
+                                f"{slot}：<b style='color:{color}'>【{item['quality']}】{item['name']}</b>"
+                                f"　攻 +{item['atk']}　防 +{item['def']}",
+                                unsafe_allow_html=True,
+                            )
                         else:
-                            col2.caption("未装备")
+                            st.caption(f"{slot}：未装备")
+
+                st.divider()
+                st.caption(f"已炼成 {len(st.session_state.equip_bag)} 件（点「换上」替换）")
+                if not st.session_state.equip_bag:
+                    st.caption("还没炼过装备。去「炼宝」页试试。")
+                for i, item in enumerate(reversed(st.session_state.equip_bag)):
+                    idx = len(st.session_state.equip_bag) - 1 - i
+                    color = QUALITY_TABLE[item["quality"]]["color"]
+                    c1, c2 = st.columns([3, 1])
+                    c1.markdown(
+                        f"<span style='color:{color}'>【{item['quality']}】{item['name']}</span>"
+                        f"　{item['slot']}　攻 +{item['atk']}　防 +{item['def']}",
+                        unsafe_allow_html=True,
+                    )
+                    if c2.button("换上", key=f"wear_{idx}"):
+                        st.session_state.equip[item["slot"]] = item
+                        st.rerun()
 
         # ========== 5. 人物页 ==========
         with tab5:
             st.subheader("人物修炼")
             realm = REALMS[st.session_state.realm_idx]
-            next_realm = REALMS[st.session_state.realm_idx + 1] if st.session_state.realm_idx < len(
-                REALMS) - 1 else None
+            next_realm = (
+                REALMS[st.session_state.realm_idx + 1]
+                if st.session_state.realm_idx < len(REALMS) - 1 else None
+            )
 
             col1, col2 = st.columns(2)
             col1.metric("当前境界", realm["name"])
-            col2.metric("善恶档位",
-                        "凶戾" if st.session_state.morality <= -60 else
-                        "桀骜" if st.session_state.morality <= -20 else
-                        "本真" if st.session_state.morality <= 19 else
-                        "仁厚" if st.session_state.morality <= 59 else "慈悲"
-                        )
+            col2.metric("善恶档位", karma_tier(st.session_state.morality)[0])
 
             st.divider()
-            st.caption("灵气进度")
+            st.caption("灵气进度（灵气只从打坐与战斗中来）")
             progress = min(st.session_state.qi / realm["need_qi"], 1.0)
             st.progress(progress)
             st.write(f"{int(st.session_state.qi)} / {realm['need_qi']}")
-
-            base_rate = realm["qi_per_sec"]
-            if "peach_buff" in st.session_state and st.session_state.peach_buff:
-                real_rate = base_rate * st.session_state.peach_buff["rate"]
-                st.caption(f"灵气速度：{real_rate:.1f}/秒（蟠桃 ×{st.session_state.peach_buff['rate']}）")
-            else:
-                st.caption(f"灵气速度：{base_rate}/秒")
+            st.caption(
+                f"打坐产出：每个时辰 {QI_PER_SHICHEN[st.session_state.realm_idx]} 点"
+                f"（一天 12 时辰 = {QI_PER_SHICHEN[st.session_state.realm_idx] * SHICHEN_PER_DAY} 点）"
+            )
 
             if next_realm:
                 if st.button("尝试突破", type="primary", use_container_width=True,
                              disabled=st.session_state.qi < realm["need_qi"]):
                     st.session_state.qi -= realm["need_qi"]
                     st.session_state.realm_idx += 1
-                    # 解锁地图
-                    for mid, m in MAPS.items():
-                        if st.session_state.realm_idx >= m["realm_idx"]:
+                    for mid, mp in MAPS.items():
+                        if (st.session_state.realm_idx >= mp["realm_idx"]
+                                and map_story_ready(st.session_state.done_nodes, mid)):
                             st.session_state.unlocked_maps.add(mid)
                     st.success(f"突破成功！当前境界：{next_realm['name']}")
                     st.rerun()
@@ -935,99 +1321,101 @@ if st.session_state.game_mode == "猴王出世·养成剧情（主线）":
                 st.info("已达最高境界")
 
             st.divider()
-            st.subheader("修行时光")
-            d1, d2, d3 = st.columns(3)
-            if d1.button("跳过 1 天"):
-                seconds = 120
-                # 灵气结算
-                rate = base_rate
-                if "peach_buff" in st.session_state and st.session_state.peach_buff:
-                    rate *= st.session_state.peach_buff["rate"]
-                    st.session_state.peach_buff["remain_sec"] -= seconds
-                    if st.session_state.peach_buff["remain_sec"] <= 0:
-                        st.session_state.peach_buff = None
-                st.session_state.qi += rate * seconds
-                st.session_state.game_day += 1
-                st.session_state.today_signed = False
-                st.success("已跳过 1 天")
-                st.rerun()
-
-            if d2.button("跳过 10 天"):
-                seconds = 1200
-                rate = base_rate
-                if "peach_buff" in st.session_state and st.session_state.peach_buff:
-                    rate *= st.session_state.peach_buff["rate"]
-                    st.session_state.peach_buff["remain_sec"] -= seconds
-                    if st.session_state.peach_buff["remain_sec"] <= 0:
-                        st.session_state.peach_buff = None
-                st.session_state.qi += rate * seconds
-                st.session_state.game_day += 10
-                st.session_state.today_signed = False
-                st.success("已跳过 10 天")
-                st.rerun()
-
-            if d3.button("跳过 30 天"):
-                seconds = 3600
-                rate = base_rate
-                if "peach_buff" in st.session_state and st.session_state.peach_buff:
-                    rate *= st.session_state.peach_buff["rate"]
-                    st.session_state.peach_buff["remain_sec"] -= seconds
-                    if st.session_state.peach_buff["remain_sec"] <= 0:
-                        st.session_state.peach_buff = None
-                st.session_state.qi += rate * seconds
-                st.session_state.game_day += 30
-                st.session_state.today_signed = False
-                st.success("已跳过 30 天")
-                st.rerun()
+            st.subheader("修行时光（打坐）")
+            st.caption(f"第 {st.session_state.game_day} 天　·　今日第 {st.session_state.shichen % SHICHEN_PER_DAY + 1} 时辰")
+            d1, d2, d3, d4 = st.columns(4)
+            sit_plans = [
+                (d1, "打坐一个时辰", 1),
+                (d2, "打坐一天", SHICHEN_PER_DAY),
+                (d3, "打坐十天", SHICHEN_PER_DAY * 10),
+                (d4, "打坐三十天", SHICHEN_PER_DAY * 30),
+            ]
+            for col, label, sc in sit_plans:
+                if col.button(label, use_container_width=True):
+                    tick_time(sc)
+                    gained = qi_per_shichen() * sc
+                    st.session_state.qi += gained
+                    buff = st.session_state.get("peach_buff")
+                    if buff:
+                        buff["remain_sec"] -= sc * 10
+                        if buff["remain_sec"] <= 0:
+                            st.session_state.peach_buff = None
+                    st.session_state.today_signed = False
+                    st.success(f"{label}：{sc} 时辰过去，灵气 +{int(gained)}")
+                    st.rerun()
 
             st.divider()
             st.subheader("每日签到")
-            if st.button("签到", disabled=st.session_state.today_signed, use_container_width=True):
+            if st.button("签到（签到值 +5）", disabled=st.session_state.today_signed,
+                         use_container_width=True):
                 st.session_state.today_signed = True
-                st.session_state.sign_points += 1
+                st.session_state.sign_points += 5
                 st.session_state.peaches["普通蟠桃"] += 1
-                st.success("签到成功！签到值 +1，普通蟠桃 ×1")
+                st.success("签到成功！签到值 +5，普通蟠桃 ×1")
                 st.rerun()
-            st.caption(f"签到值：{st.session_state.sign_points}")
+            st.caption(f"签到值：{st.session_state.sign_points}（学锻造术要用）")
 
             st.divider()
             with st.expander("详细属性"):
-                st.write(f"气血上限：{realm['hp']}")
+                ps = player_stats()
+                st.write(f"气血上限：{ps['hp']}")
                 st.write(f"真元上限：{realm['mp']}")
-                st.write(f"基础攻击：{realm['atk']}")
-                st.write(f"基础防御：{realm['def']}")
-                eq_atk = sum(EQUIP_RECIPES[item]["atk"] for item in st.session_state.equip.values() if item)
-                eq_def = sum(EQUIP_RECIPES[item]["def"] for item in st.session_state.equip.values() if item)
-                st.write(f"装备加成：攻击 +{eq_atk}，防御 +{eq_def}")
-                st.write(f"游戏内第 {st.session_state.game_day} 天")
+                st.write(f"总攻击：{ps['atk']}（基础 {realm['atk']} + 装备 {ps['eq_atk']}）")
+                st.write(f"总防御：{ps['def']}（基础 {realm['def']} + 装备 {ps['eq_def']}）")
+                st.write(f"游戏内第 {st.session_state.game_day} 天（共 {st.session_state.shichen} 时辰）")
 
         # ========== 6. 图鉴页 ==========
         with tab6:
             st.subheader("图鉴")
-            tab_e, tab_eq, tab_m = st.tabs(["敌人", "装备", "材料"])
+            tab_e, tab_eq, tab_m, tab_a = st.tabs(["敌人", "装备", "材料", "区域"])
 
             with tab_e:
                 for name, e in ENEMIES.items():
                     with st.container(border=True):
-                        st.write(f"**{name}**")
-                        st.caption(f"气血 {e['hp']} · 攻击 {e['atk']} · 防御 {e['def']}")
-                        drop_str = "，".join(k for k in e["drop"].keys())
-                        st.caption(f"掉落：{drop_str}")
+                        tag = "首领" if e.get("boss") else "小怪"
+                        st.write(f"**{name}**　〔{tag}·{e.get('area', '')}〕")
+                        st.caption(
+                            f"气血 {e['hp']} · 攻击 {e['atk']} · 防御 {e['def']}"
+                            f" · 灵气 {e.get('qi', 0)}"
+                        )
+                        st.caption("掉落：" + "，".join(e["drop"].keys()))
 
             with tab_eq:
-                for name, r in EQUIP_RECIPES.items():
-                    with st.container(border=True):
-                        st.write(f"**{name}** 【{r['type']}】")
-                        st.caption(f"攻击 +{r['atk']} · 防御 +{r['def']}")
-                        mat_str = "，".join(f"{k}×{v}" for k, v in r["materials"].items())
-                        st.caption(f"材料：{mat_str}")
+                for realm_idx in range(len(REALMS)):
+                    recipes = [r for r in EQUIP_RECIPES.values() if r["realm"] == realm_idx]
+                    if not recipes:
+                        continue
+                    st.caption(f"—— {REALMS[realm_idx]['name']} ——")
+                    for r in recipes:
+                        with st.container(border=True):
+                            st.write(f"**{r['name']}**【{r['type']}】")
+                            st.caption(f"凡品：攻 +{r['atk']}　防 +{r['def']}　—　{r['desc']}")
+                            st.caption(
+                                "材料：" + "，".join(f"{k}×{v}" for k, v in r["materials"].items())
+                            )
 
             with tab_m:
                 for name, desc in MATERIALS.items():
+                    info = MATERIAL_INFO.get(name, {})
                     with st.container():
                         col1, col2 = st.columns([1, 3])
                         col1.write(name)
-                        col2.caption(desc)
+                        col2.caption(f"{desc}（产地：{'、'.join(info.get('from', [])) or '未知'}）")
+
+            with tab_a:
+                for map_id_key, aids in AREAS_BY_MAP.items():
+                    st.caption(f"—— {MAPS[map_id_key]['name']} ——")
+                    for aid in aids:
+                        a = AREAS[aid]
+                        cleared = aid in st.session_state.area_boss_cleared
+                        st.write(
+                            f"**{a['name']}**（需{REALMS[a['realm']]['name']}）"
+                            + ("　✅ 已清剿" if cleared else "")
+                        )
+                        st.caption(
+                            f"　小怪：{'、'.join(a['mobs'])}　首领：{a['boss']}"
+                            f"　材料：{'、'.join(a['materials'])}"
+                        )
 
 # ==================== 支线1：三打白骨精 ====================
 elif st.session_state.game_mode == "三打白骨精·经典支线":

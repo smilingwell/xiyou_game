@@ -34,9 +34,10 @@ MANUAL_SAVE_COUNT = 6
 # 会被写入存档的字段。不要把 OpenAI client、Streamlit 内部对象放进来。
 SAVE_KEYS = [
     "player_name", "game_mode",
-    "realm_idx", "qi", "morality", "game_day",
+    "realm_idx", "qi", "morality", "shichen", "game_day",
     "sign_days", "today_signed", "peach_buff",
-    "materials", "peaches", "sign_points", "equip",
+    "materials", "peaches", "sign_points", "equip", "equip_bag",
+    "forge_level", "craft_pity", "area_progress", "area_boss_cleared", "done_nodes",
     "current_map", "current_story_node", "unlocked_maps", "story_page",
     "current_scene", "free_chat_history", "openworld_history",
     "total_prompt", "total_completion", "qa_cache",
@@ -49,6 +50,7 @@ DEFAULT_STATE = {
     "realm_idx": 0,
     "qi": 0,
     "morality": 0,
+    "shichen": 0,
     "game_day": 1,
     "sign_days": 0,
     "today_signed": False,
@@ -57,6 +59,12 @@ DEFAULT_STATE = {
     "peaches": {"普通蟠桃": 0, "千年蟠桃": 0, "万年蟠桃": 0},
     "sign_points": 0,
     "equip": {"武器": None, "护甲": None, "饰品": None},
+    "equip_bag": [],
+    "forge_level": 0,
+    "craft_pity": {"good": 0, "epic": 0},
+    "area_progress": {},
+    "area_boss_cleared": [],
+    "done_nodes": [],
     "current_map": "huaguoshan",
     "current_story_node": "hgs_chushi",
     "unlocked_maps": {"huaguoshan"},
@@ -364,7 +372,18 @@ def apply_save(data):
             continue
         if key == "unlocked_maps":
             value = set(value)
+        if key in ("area_boss_cleared", "done_nodes"):
+            value = set(value)
+        if key == "area_progress":
+            value = {str(k): int(v) for k, v in dict(value or {}).items()}
+        if key == "equip_bag":
+            value = list(value or [])
         st.session_state[key] = value
+    st.session_state.setdefault("shichen", 0)
+    if "shichen" not in data and "game_day" in data:
+        # 旧存档只有天数，换算成时辰
+        st.session_state["shichen"] = max(0, (int(data["game_day"]) - 1) * 12)
+    st.session_state["game_day"] = int(st.session_state.get("shichen", 0)) // 12 + 1
     st.session_state["started"] = True
     st.session_state["show_save_panel"] = False
     if not st.session_state.get("story_page"):
