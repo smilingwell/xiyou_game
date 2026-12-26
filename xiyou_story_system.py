@@ -10,15 +10,12 @@
 5. 部分小节点是"汇流节点"：三个选项走法不同、说的话不同，但结果完全一样，
    只影响善恶值和几句氛围台词，主线不被改写。
 6. 善恶值 -100 ~ +100，分五档，影响战斗加成、兑换价格、部分台词与结局评价。
-
 本项目为纯逻辑模块，不 import streamlit，可被你的 xiyou_web.py 直接调用，
 也可以单独用 python xiyou_story_system.py 在控制台试玩。
 """
 
 import os
 import re
-import json
-import random
 
 # ==========================================================
 # 一、境界与地图
@@ -109,7 +106,6 @@ LOCKED_MAPS = [
     "女儿国", "车迟国", "狮驼岭", "比丘国",
 ]
 
-
 # ==========================================================
 # 二、善恶值
 # ==========================================================
@@ -186,9 +182,11 @@ def add_karma(state, delta):
 
 NODES = {}
 
+
 def _node(nid, **kw):
     kw["id"] = nid
     NODES[nid] = kw
+
 
 # ---------- 第一幕：花果山 ----------
 
@@ -700,10 +698,10 @@ _node(
     converge_note="第一幕终。第二幕：取经人。",
 )
 
-
 # ==========================================================
 # 四、剧情引擎
 # ==========================================================
+
 
 def node_unlocked(state, node):
     realm_ok = state.get("realm_index", 0) >= node.get("realm", 0)
@@ -827,7 +825,6 @@ def choose_option(state, node_id, key):
 #   - 系统不联网时自动降级为关键词匹配（keywords 字段）
 
 _CLASSIFY_SYSTEM = """你是一个严格的选项分类器，服务于一个文字游戏。
-
 【你的唯一任务】
 读取玩家的一句话，判断它最接近下面哪一个选项，只输出一个字母。
 
@@ -843,6 +840,7 @@ _CLASSIFY_USER = """可选选项：
 A. {a}
 B. {b}
 {c_line}
+
 玩家说：{text}
 
 只输出一个字母（A / B / C），或 NONE。"""
@@ -1064,6 +1062,195 @@ def _resolve_choice(st, state, node_id, key):
     st.session_state["_story_rewards"] = res["rewards"]
     st.session_state["_story_need_battle"] = res["battle"]
     st.rerun()
+
+
+# ==========================================================
+# 八、兼容层（本次新增）
+# --------------------------------------------------------
+# xiyou_web.py 里 import 的是 REALMS / PEACHES / MATERIALS /
+# EQUIP_RECIPES / ENEMIES，而本文件原本只有 REALM_NAMES / MAPS / NODES，
+# 所以 PyCharm 报"在 xiyou_story_system 中找不到引用"。
+#
+# 这一段把老名字补齐：
+#   REALMS        直接等于 REALM_NAMES（同一个列表）
+#   MATERIALS     由 MAPS 里每张地图的 materials 自动汇总，带价格、产地
+#   ENEMIES       由 MAPS 里每张地图的 enemies 自动汇总，带血量攻防经验
+#   PEACHES       三档蟠桃（固定数据）
+#   EQUIP_RECIPES 示例装备配方，用现有材料合成，可自行增删
+#
+# 注意：PEACHES / EQUIP_RECIPES 的数值是我按现有材料体系给的一套
+#       平衡示例，不是唯一答案，你可以直接改数字。
+# ==========================================================
+
+# 1) 境界：老名字指过来
+REALMS = REALM_NAMES
+REALM_INDEX = {name: i for i, name in enumerate(REALM_NAMES)}
+
+# 2) 材料表
+_MATERIAL_PRICE = [8, 15, 30, 60, 120, 260, 520, 1000]
+
+# 剧情奖励里出现、但地图 materials 没写进去的材料，单独补
+_EXTRA_MATERIALS = {
+    "五行山土": {"realm": 7, "from": ["五行山"], "desc": "如来五指所化的山土，重得惊人。"},
+}
+
+
+def _build_materials():
+    table = {}
+    for _mid, _m in MAPS.items():
+        for name in _m["materials"]:
+            if name in table:
+                if _m["name"] not in table[name]["from"]:
+                    table[name]["from"].append(_m["name"])
+                continue
+            table[name] = {
+                "name": name,
+                "realm": _m["realm"],
+                "price": _MATERIAL_PRICE[min(_m["realm"], 7)],
+                "from": [_m["name"]],
+                "desc": f"常见于{_m['name']}。",
+            }
+    for name, info in _EXTRA_MATERIALS.items():
+        if name in table:
+            continue
+        table[name] = {
+            "name": name,
+            "realm": info["realm"],
+            "price": _MATERIAL_PRICE[min(info["realm"], 7)],
+            "from": info["from"],
+            "desc": info["desc"],
+        }
+    return table
+
+
+MATERIALS = _build_materials()
+MATERIAL_NAMES = list(MATERIALS.keys())
+
+# 3) 敌人表：按所属地图的境界自动放大属性
+def _build_enemies():
+    table = {}
+    for _mid, _m in MAPS.items():
+        realm = _m["realm"]
+        base = 1.0 + realm * 1.6          # 境界越高，基础越强
+        for i, name in enumerate(_m["enemies"]):
+            if name in table:
+                continue
+            mult = base * (1.0 + i * 0.35)  # 同图第三个最难
+            table[name] = {
+                "name": name,
+                "map": _m["name"],
+                "realm": realm,
+                "hp": int(300 * mult),
+                "atk": int(30 * mult),
+                "def": int(12 * mult),
+                "exp": int(120 * mult),
+            }
+    return table
+
+
+ENEMIES = _build_enemies()
+ENEMY_NAMES = list(ENEMIES.keys())
+
+# 4) 蟠桃表
+PEACHES = {
+    "普通蟠桃": {
+        "name": "普通蟠桃", "tier": 1, "realm": 6,
+        "qi": 200, "heal_pct": 0.20, "karma": 0,
+        "desc": "三千年一熟，花微果小，凡人食之体轻身健。",
+    },
+    "千年蟠桃": {
+        "name": "千年蟠桃", "tier": 2, "realm": 6,
+        "qi": 800, "heal_pct": 0.50, "karma": 0,
+        "desc": "六千年一熟，层花甘实，食之长生不老。",
+    },
+    "万年蟠桃": {
+        "name": "万年蟠桃", "tier": 3, "realm": 6,
+        "qi": 3000, "heal_pct": 1.00, "karma": 0,
+        "desc": "九千年一熟，紫纹细核，食之与天地同寿。",
+    },
+}
+PEACH_NAMES = list(PEACHES.keys())
+
+# 5) 装备配方（示例：全部用现有材料，可按需改数值）
+EQUIP_RECIPES = {
+    "兽骨短棍": {
+        "slot": "武器", "realm": 0,
+        "materials": {"灵木": 3, "兽骨": 2},
+        "atk": 45, "def": 0, "desc": "水帘洞后山削出来的第一根棍子。",
+    },
+    "兽骨护腕": {
+        "slot": "护具", "realm": 0,
+        "materials": {"兽骨": 6, "麻布": 2},
+        "atk": 6, "def": 30, "desc": "几根兽骨用麻布缠紧，挡得住山猴一抓。",
+    },
+    "铁砂短棒": {
+        "slot": "武器", "realm": 2,
+        "materials": {"铁砂": 5, "灵木": 4},
+        "atk": 110, "def": 4, "desc": "铁砂灌进木棒，沉手，也压得住。",
+    },
+    "妖丹护符": {
+        "slot": "佩饰", "realm": 3,
+        "materials": {"妖丹": 3, "仙露": 1, "灵木": 2},
+        "atk": 40, "def": 25, "desc": "把妖丹封在灵木牌里，走动时有一点凉意。",
+    },
+    "鲛珠坠": {
+        "slot": "佩饰", "realm": 4,
+        "materials": {"鲛珠": 4, "龙鳞": 2},
+        "atk": 60, "def": 45, "desc": "鲛人泪凝成的珠子，遇水不沉。",
+    },
+    "阴铁甲": {
+        "slot": "护具", "realm": 4,
+        "materials": {"阴铁": 8, "鬼火": 2, "麻布": 4},
+        "atk": 20, "def": 130, "desc": "阴铁打的软甲，穿在身上，身后就没有影子。",
+    },
+    "天罡战棍": {
+        "slot": "武器", "realm": 5,
+        "materials": {"天罡石": 6, "天庭金铁": 4, "仙玉": 2},
+        "atk": 380, "def": 30, "desc": "天罡石嵌进棍头，举起来时云会散开。",
+    },
+    "云纹仙袍": {
+        "slot": "护具", "realm": 5,
+        "materials": {"云纹绸": 5, "御赐锦缎": 3, "仙玉": 2},
+        "atk": 40, "def": 300, "desc": "云纹绸裁的袍子，风从袖口过去，不沾尘。",
+    },
+    "星辰冠": {
+        "slot": "佩饰", "realm": 7,
+        "materials": {"星辰砂": 6, "天庭金铁": 4, "九转丹屑": 3},
+        "atk": 200, "def": 200, "desc": "冠上细碎星光，夜里看像是有人在里头鼓捣火。",
+    },
+}
+EQUIP_NAMES = list(EQUIP_RECIPES.keys())
+
+
+# 6) 小工具：给 xiyou_web.py 用的查询函数（找不到就返回 None，不报错）
+def get_material(name):
+    return MATERIALS.get(name)
+
+
+def get_peach(name):
+    return PEACHES.get(name)
+
+
+def get_enemy(name):
+    return ENEMIES.get(name)
+
+
+def get_recipe(name):
+    return EQUIP_RECIPES.get(name)
+
+
+def can_craft(state, recipe_name):
+    """背包里的材料够不够合成，返回 (bool, 缺什么)"""
+    recipe = EQUIP_RECIPES.get(recipe_name)
+    if not recipe:
+        return False, "无此配方"
+    bag = state.get("materials", {})
+    lack = []
+    for name, need in recipe["materials"].items():
+        have = bag.get(name, 0)
+        if have < need:
+            lack.append(f"{name} 缺{need - have}（有{have}）")
+    return (not lack), "、".join(lack)
 
 
 # ==========================================================
