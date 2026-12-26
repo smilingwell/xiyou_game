@@ -1,77 +1,67 @@
 # xiyou_web.py
-# Version 3.2.0 西游文字冒险｜极致降Token最终版
-# 版本迭代说明：
-# 3.0.0 - 默认原著线模式，进场直接渲染场景+选项，主线剧情全预制0Token消耗
-# 3.1.0 - 新增本地预制问答库，高频问题关键词匹配直接返回，闲聊也能0Token
-# 3.2.0 - 新增问答缓存机制+极致压缩AI调用参数，Token消耗再降70%+
+# Version 3.5.0 西游·猴王出世｜完整养成系统
+# 新增：历练战斗、炼宝锻造、行囊管理、人物修炼跳天、图鉴系统
+
 import streamlit as st
 import os
 import json
 from openai import OpenAI
 from dotenv import load_dotenv
-# ========== 全局界面样式优化 ==========
+import random
+
+# ========== 导入核心模块 ==========
+from xiyou_story_system import REALMS, MAPS, NODES, PEACHES, MATERIALS, EQUIP_RECIPES, ENEMIES
+from start_ui import render_start_screen, render_save_panel, auto_save
+
+# ========== 全局样式 ==========
 st.markdown("""
 <style>
-/* 全局基础字体与文字颜色 */
 html, body, [class*="css"]  {
-    font-size: 18px;
+    font-size: 17px;
     color: #222222;
 }
-
-/* 限制内容最大宽度，避免大屏文字过散 */
 .block-container {
     max-width: 900px;
-    padding-top: 2rem;
-    padding-bottom: 3rem;
+    padding-top: 1rem;
+    padding-bottom: 4rem;
 }
-
-/* 标题放大加粗 */
 h1, h2, h3 {
     font-weight: 700;
     color: #111111;
-    margin-bottom: 1rem;
+    margin-bottom: 0.8rem;
 }
-h1 { font-size: 2.2rem; }
-h2 { font-size: 1.8rem; }
-h3 { font-size: 1.4rem; }
-
-/* 剧情文本行高与字号 */
-[data-testid="stMarkdownContainer"] p {
-    line-height: 1.8;
-    font-size: 17px;
-    color: #222222;
-}
-
-/* 按钮放大，更易点击 */
+h2 { font-size: 1.5rem; }
+h3 { font-size: 1.2rem; }
 .stButton > button {
     width: 100%;
-    padding: 0.6rem 1rem;
-    font-size: 16px;
+    padding: 0.5rem 0.8rem;
+    font-size: 15px;
     border-radius: 8px;
 }
-
-/* 单选选项文字放大 */
-.stRadio label {
-    font-size: 17px;
-    color: #222222;
+.stTabs [data-baseweb="tab-list"] {
+    gap: 2px;
 }
-
-/* 输入框文字放大 */
-.stTextInput input {
-    font-size: 17px;
-    padding: 0.6rem 0.8rem;
+.stTabs [data-baseweb="tab"] {
+    height: 3rem;
+    border-radius: 8px 8px 0 0;
 }
-
-/* 分割线更柔和 */
 hr {
-    margin: 1.5rem 0;
+    margin: 1rem 0;
     border-color: #dddddd;
+}
+.battle-log {
+    background: #f8f5ed;
+    padding: 0.8rem;
+    border-radius: 8px;
+    height: 200px;
+    overflow-y: auto;
+    font-size: 14px;
+    line-height: 1.6;
 }
 </style>
 """, unsafe_allow_html=True)
 
 load_dotenv()
-SAVE_SLOTS = ["save1.json", "save2.json", "save3.json"]
 
 # ---------------- 火山方舟客户端 ----------------
 client = OpenAI(
@@ -79,7 +69,7 @@ client = OpenAI(
     api_key=os.getenv("ARK_API_KEY")
 )
 
-# ---------------- 预制主线场景（3.0.0 核心功能：全量预制，0Token推进） ----------------
+# ---------------- 三打白骨精支线剧情 ----------------
 SCENE_DATA = {
     "scene_1": {
         "title": "初遇白虎岭",
@@ -126,7 +116,7 @@ SCENE_DATA = {
     }
 }
 
-# ---------------- 本地预制问答库（3.1.0 新增：高频闲聊0Token） ----------------
+# ---------------- 本地问答库 ----------------
 SCENE_QA = {
     "scene_1": [
         {"keywords": ["什么地方", "哪", "在哪", "这里是"],
@@ -148,7 +138,8 @@ SCENE_QA = {
          "answer": "正是，这白骨精一计不成又生一计，变作老婆婆寻女儿，想骗师父心软。"},
         {"keywords": ["唐僧", "生气", "为什么"],
          "answer": "唐僧肉眼凡胎，看不出妖精变化，只当悟空连伤两条人命，自然动怒。"},
-        {"keywords": ["八戒", "谗言", "说什么"], "answer": "八戒在一旁煽风点火，说悟空是故意打死人怕受罚，才使的障眼法。"}
+        {"keywords": ["八戒", "谗言", "说什么"],
+         "answer": "八戒在一旁煽风点火，说悟空是故意打死人怕受罚，才使的障眼法。"}
     ],
     "scene_4": [
         {"keywords": ["老翁", "妖精", "第三个"], "answer": "这是白骨精第三变，化身为老翁，就等师父心软上前，便要下手。"},
@@ -166,7 +157,6 @@ SCENE_QA = {
 
 
 def match_local_qa(user_input: str, scene_id: str):
-    """3.1.0 本地问答匹配逻辑，命中直接返回，0Token消耗"""
     user_input = user_input.strip().lower()
     for qa in SCENE_QA.get(scene_id, []):
         for kw in qa["keywords"]:
@@ -176,20 +166,16 @@ def match_local_qa(user_input: str, scene_id: str):
 
 
 def get_chat_reply(user_msg: str, scene_background: str):
-    """3.2.0 三级降本逻辑：本地库→缓存→极致压缩AI调用"""
-    # 第一级：本地库匹配（0Token）
     local_ans = match_local_qa(user_msg, st.session_state.current_scene)
     if local_ans:
         return local_ans, 0, 0
 
-    # 第二级：缓存匹配（0Token）
     cache_key = f"{st.session_state.current_scene}:{user_msg}"
     if "qa_cache" not in st.session_state:
         st.session_state.qa_cache = {}
     if cache_key in st.session_state.qa_cache:
         return st.session_state.qa_cache[cache_key], 0, 0
 
-    # 第三级：极致压缩调用AI
     system_prompt = f"当前场景：{scene_background}。西游风格，简短回答，2句话以内。"
     history = st.session_state.free_chat_history[-1:] if len(st.session_state.free_chat_history) >= 1 else []
 
@@ -206,13 +192,11 @@ def get_chat_reply(user_msg: str, scene_background: str):
     prompt_tokens = resp.usage.prompt_tokens
     completion_tokens = resp.usage.completion_tokens
 
-    # 存入缓存
     st.session_state.qa_cache[cache_key] = content
     return content, prompt_tokens, completion_tokens
 
 
 def get_openworld_reply(user_msg: str):
-    """开放世界模式：全量AI生成剧情"""
     system_prompt = "你是西游记文字冒险主持人，风格贴合原著，语言简短，每次给玩家2～3个行动选择。"
     resp = client.chat.completions.create(
         model="doubao-seed-evolving",
@@ -228,42 +212,9 @@ def get_openworld_reply(user_msg: str):
     return content, prompt_tokens, completion_tokens
 
 
-# ---------------- 存档函数 ----------------
-def save_slot(slot_idx: int):
-    file = SAVE_SLOTS[slot_idx]
-    data = {
-        "game_mode": st.session_state.game_mode,
-        "current_scene": st.session_state.get("current_scene", "scene_1"),
-        "free_chat_history": st.session_state.get("free_chat_history", []),
-        "openworld_history": st.session_state.get("openworld_history", []),
-        "total_prompt": st.session_state.total_prompt,
-        "total_completion": st.session_state.total_completion
-    }
-    with open(file, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, indent=2)
-    st.success(f"✅ 存档 {slot_idx + 1} 保存成功！")
-
-
-def load_slot(slot_idx: int):
-    file = SAVE_SLOTS[slot_idx]
-    if os.path.exists(file):
-        with open(file, "r", encoding="utf-8") as f:
-            data = json.load(f)
-        st.session_state.game_mode = data.get("game_mode", "原著线·经典剧情（推荐）")
-        st.session_state.current_scene = data.get("current_scene", "scene_1")
-        st.session_state.free_chat_history = data.get("free_chat_history", [])
-        st.session_state.openworld_history = data.get("openworld_history", [])
-        st.session_state.total_prompt = data["total_prompt"]
-        st.session_state.total_completion = data["total_completion"]
-        st.success(f"✅ 读取存档 {slot_idx + 1} 成功！")
-        st.rerun()
-    else:
-        st.warning(f"⚠️ 存档 {slot_idx + 1} 为空")
-
-
-# ---------------- 页面基础 & 样式 ----------------
+# ---------------- 页面配置 ----------------
 st.set_page_config(
-    page_title="西游文字冒险",
+    page_title="西游·猴王出世",
     page_icon="🐒",
     layout="centered"
 )
@@ -272,7 +223,7 @@ st.markdown("""
 <style>
     .stApp { background-color: #fff8dd; }
     .stChatInput > div { border-radius: 20px; }
-    button { border-radius: 20px !important; }
+    button { border-radius: 12px !important; }
     .scene-box {
         background: #fff;
         padding: 20px;
@@ -283,23 +234,68 @@ st.markdown("""
 </style>
 """, unsafe_allow_html=True)
 
-st.title("🐒 西游文字冒险游戏")
-st.caption("Version 3.2.0｜默认原著线 · 极低Token消耗")
+st.title("🐒 西游·猴王出世")
+st.caption("从仙石迸裂到大闹天宫 | 养成·修炼·战斗·锻造")
 
-# ---------------- 全局状态初始化 ----------------
+# ========== 全局状态初始化 ==========
 if "total_prompt" not in st.session_state:
     st.session_state.total_prompt = 0
 if "total_completion" not in st.session_state:
     st.session_state.total_completion = 0
 if "game_mode" not in st.session_state:
-    st.session_state.game_mode = "原著线·经典剧情（推荐）"
+    st.session_state.game_mode = "猴王出世·养成剧情（主线）"
 if "qa_cache" not in st.session_state:
     st.session_state.qa_cache = {}
 
-# ---------------- 模式选择（3.0.0 调整：默认原著线） ----------------
+# 养成核心字段
+if "realm_idx" not in st.session_state:
+    st.session_state.realm_idx = 0
+if "qi" not in st.session_state:
+    st.session_state.qi = 0
+if "morality" not in st.session_state:
+    st.session_state.morality = 0
+if "game_day" not in st.session_state:
+    st.session_state.game_day = 1
+if "today_signed" not in st.session_state:
+    st.session_state.today_signed = False
+if "current_map" not in st.session_state:
+    st.session_state.current_map = "huaguoshan"
+if "current_story_node" not in st.session_state:
+    st.session_state.current_story_node = "stone_birth"
+if "unlocked_maps" not in st.session_state:
+    st.session_state.unlocked_maps = {"huaguoshan"}
+if "materials" not in st.session_state:
+    st.session_state.materials = {k: 0 for k in MATERIALS}
+if "peaches" not in st.session_state:
+    st.session_state.peaches = {k: 0 for k in PEACHES}
+if "sign_points" not in st.session_state:
+    st.session_state.sign_points = 0
+if "equip" not in st.session_state:
+    st.session_state.equip = {"武器": None, "护甲": None, "饰品": None}
+if "story_page" not in st.session_state:
+    st.session_state.story_page = "map"
+if "main_tab" not in st.session_state:
+    st.session_state.main_tab = 0
+
+# 战斗状态
+if "battle_state" not in st.session_state:
+    st.session_state.battle_state = "idle"  # idle / fighting / end
+if "current_enemy_name" not in st.session_state:
+    st.session_state.current_enemy_name = ""
+if "enemy_hp" not in st.session_state:
+    st.session_state.enemy_hp = 0
+if "battle_log" not in st.session_state:
+    st.session_state.battle_log = []
+
+# ========== 开始界面拦截 ==========
+if not st.session_state.get("started"):
+    render_start_screen()
+    st.stop()
+
+# ---------------- 模式选择 ----------------
 mode = st.radio(
     "选择游玩模式：",
-    ["原著线·经典剧情（推荐）", "开放世界·自由探索"],
+    ["猴王出世·养成剧情（主线）", "三打白骨精·经典支线", "开放世界·自由探索"],
     index=0
 )
 
@@ -308,49 +304,405 @@ if mode != st.session_state.game_mode:
     st.session_state.total_prompt = 0
     st.session_state.total_completion = 0
     st.session_state.qa_cache = {}
-    if mode == "原著线·经典剧情（推荐）":
+    if mode == "猴王出世·养成剧情（主线）":
+        st.session_state.story_page = "map"
+        st.session_state.current_story_node = "stone_birth"
+    elif mode == "三打白骨精·经典支线":
         st.session_state.current_scene = "scene_1"
         st.session_state.free_chat_history = []
     else:
         st.session_state.openworld_history = []
     st.rerun()
 
-# ---------------- 存档操作区 ----------------
-st.subheader("📁 存档操作")
-c1, c2, c3 = st.columns(3)
-with c1:
-    if st.button("💾存1"): save_slot(0)
-    if st.button("📂读1"): load_slot(0)
-with c2:
-    if st.button("💾存2"): save_slot(1)
-    if st.button("📂读2"): load_slot(1)
-with c3:
-    if st.button("💾存3"): save_slot(2)
-    if st.button("📂读3"): load_slot(2)
-
-if st.button("🔄 重置当前游戏"):
-    if st.session_state.game_mode == "原著线·经典剧情（推荐）":
-        st.session_state.current_scene = "scene_1"
-        st.session_state.free_chat_history = []
-    else:
-        st.session_state.openworld_history = []
-    st.session_state.total_prompt = 0
-    st.session_state.total_completion = 0
-    st.session_state.qa_cache = {}
-    st.rerun()
+# ---------------- 存档管理 ----------------
+with st.expander("📁 存档管理", expanded=False):
+    if st.button("📂 打开存档面板"):
+        st.session_state["show_save_panel"] = True
+        st.rerun()
+    if st.session_state.get("show_save_panel"):
+        render_save_panel()
 
 st.divider()
 
-# ==================== 模式1：原著线（3.0.0 默认为主模式） ====================
-if st.session_state.game_mode == "原著线·经典剧情（推荐）":
+# ==================== 主线：猴王出世·完整养成系统 ====================
+if st.session_state.game_mode == "猴王出世·养成剧情（主线）":
+
+    # ---------- 剧情页 ----------
+    if st.session_state.story_page == "story":
+        node_id = st.session_state.current_story_node
+        if not node_id or node_id not in NODES:
+            st.info("当前地点暂无剧情")
+            if st.button("返回据点"):
+                st.session_state.story_page = "map"
+                st.rerun()
+        else:
+            node = NODES[node_id]
+            st.subheader(f"📖 {node['title']}")
+            st.write(node["text"])
+            st.divider()
+            for i, choice in enumerate(node["choices"]):
+                if st.button(choice["text"], key=f"ch_{i}", use_container_width=True):
+                    st.session_state.morality += choice["morality"]
+                    st.session_state.current_story_node = choice["next"]
+                    for mid, m in MAPS.items():
+                        if st.session_state.realm_idx >= m["realm_idx"]:
+                            st.session_state.unlocked_maps.add(mid)
+                    st.rerun()
+            st.divider()
+            if st.button("返回据点"):
+                st.session_state.story_page = "map"
+                st.rerun()
+
+    # ---------- 主界面：六大标签 ----------
+    else:
+        tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs(["📍据点", "⚔️历练", "🔥炼宝", "🎒行囊", "🧍人物", "📜图鉴"])
+
+        # ========== 1. 据点页 ==========
+        with tab1:
+            st.subheader("据点地图")
+            realm_name = REALMS[st.session_state.realm_idx]["name"]
+            c1, c2, c3 = st.columns(3)
+            c1.metric("境界", realm_name)
+            c2.metric("善恶", st.session_state.morality)
+            c3.metric("天数", st.session_state.game_day)
+
+            st.divider()
+            cols = st.columns(3)
+            map_keys = list(MAPS.keys())
+            for i, mid in enumerate(map_keys):
+                m = MAPS[mid]
+                locked = mid not in st.session_state.unlocked_maps
+                with cols[i % 3]:
+                    if locked:
+                        st.button(
+                            f"🔒 {m['name']}",
+                            disabled=True,
+                            help=f"需【{REALMS[m['realm_idx']]['name']}】解锁"
+                        )
+                    else:
+                        if st.button(f"✅ {m['name']}"):
+                            st.session_state.current_map = mid
+                            st.session_state.current_story_node = m["entry_node"]
+                            st.rerun()
+
+            st.divider()
+            st.info(f"**{MAPS[st.session_state.current_map]['name']}**\n\n{MAPS[st.session_state.current_map]['desc']}")
+            if st.button("进入当前地点剧情", type="primary", use_container_width=True):
+                st.session_state.story_page = "story"
+                st.rerun()
+
+        # ========== 2. 历练页 ==========
+        with tab2:
+            st.subheader("历练战斗")
+            m = MAPS[st.session_state.current_map]
+
+            if st.session_state.battle_state == "idle":
+                if not m["enemies"]:
+                    st.info("此处暂无可历练的敌人")
+                else:
+                    st.caption(f"当前地点：{m['name']}")
+                    for ename in m["enemies"]:
+                        e = ENEMIES[ename]
+                        with st.container(border=True):
+                            col1, col2 = st.columns([3, 1])
+                            col1.write(f"**{ename}**")
+                            col1.caption(f"气血 {e['hp']} · 攻击 {e['atk']} · 防御 {e['def']}")
+                            if col2.button("挑战", key=f"fight_{ename}"):
+                                st.session_state.current_enemy_name = ename
+                                st.session_state.enemy_hp = e["hp"]
+                                st.session_state.battle_log = [f"遭遇了 {ename}！"]
+                                st.session_state.battle_state = "fighting"
+                                st.rerun()
+
+            elif st.session_state.battle_state == "fighting":
+                ename = st.session_state.current_enemy_name
+                e = ENEMIES[ename]
+
+                # 计算玩家属性
+                eq_atk = sum(EQUIP_RECIPES[item]["atk"] for item in st.session_state.equip.values() if item)
+                eq_def = sum(EQUIP_RECIPES[item]["def"] for item in st.session_state.equip.values() if item)
+
+                # 善恶修正
+                mor = st.session_state.morality
+                if mor <= -60:
+                    atk_mod, def_mod = 0.10, -0.08
+                elif mor <= -20:
+                    atk_mod, def_mod = 0.06, -0.04
+                elif mor <= 19:
+                    atk_mod, def_mod = 0.0, 0.0
+                elif mor <= 59:
+                    atk_mod, def_mod = 0.0, 0.05
+                else:
+                    atk_mod, def_mod = -0.06, 0.10
+
+                p_atk = int((REALMS[st.session_state.realm_idx]["atk"] + eq_atk) * (1 + atk_mod))
+                p_def = int((REALMS[st.session_state.realm_idx]["def"] + eq_def) * (1 + def_mod))
+                p_hp = REALMS[st.session_state.realm_idx]["hp"]
+
+                col1, col2 = st.columns(2)
+                col1.metric("你的气血", p_hp)
+                col2.metric(f"{ename}气血", st.session_state.enemy_hp)
+
+                st.divider()
+                st.caption("战斗日志")
+                log_html = "<div class='battle-log'>" + "".join(
+                    f"<p>{line}</p>" for line in st.session_state.battle_log[-10:]) + "</div>"
+                st.markdown(log_html, unsafe_allow_html=True)
+
+                st.divider()
+                b1, b2, b3, b4 = st.columns(4)
+                if b1.button("普通攻击"):
+                    dmg = max(1, p_atk - e["def"])
+                    st.session_state.enemy_hp -= dmg
+                    st.session_state.battle_log.append(f"你一棒打出，造成 {dmg} 点伤害")
+
+                    if st.session_state.enemy_hp <= 0:
+                        st.session_state.battle_log.append(f"{ename} 被打倒了！")
+                        # 掉落
+                        drops = {}
+                        for mat, rng in e["drop"].items():
+                            n = random.randint(rng[0], rng[1]) if isinstance(rng, tuple) else rng
+                            if n > 0:
+                                drops[mat] = n
+                                st.session_state.materials[mat] += n
+                        drop_str = "，".join(f"{k}×{v}" for k, v in drops.items())
+                        st.session_state.battle_log.append(f"获得：{drop_str}")
+                        st.session_state.battle_state = "end"
+                    else:
+                        # 敌人反击
+                        dmg2 = max(1, e["atk"] - p_def)
+                        st.session_state.battle_log.append(f"{ename} 反击，你受到 {dmg2} 点伤害")
+                    st.rerun()
+
+                if b2.button("调息回气"):
+                    st.session_state.battle_log.append("你调息片刻，稳住身形")
+                    dmg2 = max(1, e["atk"] - p_def)
+                    st.session_state.battle_log.append(f"{ename} 趁机攻来，你受到 {dmg2} 点伤害")
+                    st.rerun()
+
+                if b3.button("使用道具"):
+                    st.session_state.battle_log.append("暂无可用道具")
+                    st.rerun()
+
+                if b4.button("逃跑"):
+                    st.session_state.battle_log.append("你抽身退走")
+                    st.session_state.battle_state = "end"
+                    st.rerun()
+
+            else:  # 战斗结束
+                for line in st.session_state.battle_log[-3:]:
+                    st.write(line)
+                st.divider()
+                if st.button("返回历练列表", use_container_width=True):
+                    st.session_state.battle_state = "idle"
+                    st.session_state.battle_log = []
+                    st.rerun()
+
+        # ========== 3. 炼宝页 ==========
+        with tab3:
+            st.subheader("炼宝锻造")
+            for name, recipe in EQUIP_RECIPES.items():
+                with st.container(border=True):
+                    col1, col2 = st.columns([3, 1])
+                    col1.write(f"**{name}** 【{recipe['type']}】")
+                    col1.caption(f"攻击 +{recipe['atk']} · 防御 +{recipe['def']}")
+                    mat_str = "，".join(f"{k}×{v}" for k, v in recipe["materials"].items())
+                    col1.caption(f"材料：{mat_str}")
+
+                    can_forge = all(st.session_state.materials[k] >= v for k, v in recipe["materials"].items())
+                    if col2.button("炼制", key=f"forge_{name}", disabled=not can_forge):
+                        for k, v in recipe["materials"].items():
+                            st.session_state.materials[k] -= v
+                        st.session_state.equip[recipe["type"]] = name
+                        st.success(f"炼制成功！已装备 {name}")
+                        st.rerun()
+
+        # ========== 4. 行囊页 ==========
+        with tab4:
+            st.subheader("行囊")
+            tab_mat, tab_peach, tab_equip = st.tabs(["材料", "蟠桃", "装备"])
+
+            with tab_mat:
+                for k, v in st.session_state.materials.items():
+                    with st.container():
+                        col1, col2 = st.columns([3, 1])
+                        col1.write(k)
+                        col2.write(f"×{v}")
+
+            with tab_peach:
+                for name, cfg in PEACHES.items():
+                    with st.container(border=True):
+                        col1, col2, col3 = st.columns([2, 2, 1])
+                        col1.write(f"**{name}**")
+                        col1.caption(f"灵气速度 ×{cfg['rate']}，持续 {cfg['duration']}秒")
+                        col2.write(f"持有：{st.session_state.peaches[name]}")
+                        if col3.button("使用", key=f"use_{name}", disabled=st.session_state.peaches[name] <= 0):
+                            st.session_state.peaches[name] -= 1
+                            st.session_state.peach_buff = {
+                                "name": name,
+                                "rate": cfg["rate"],
+                                "remain_sec": cfg["duration"]
+                            }
+                            st.success(f"使用了 {name}")
+                            st.rerun()
+
+            with tab_equip:
+                for slot, item in st.session_state.equip.items():
+                    with st.container():
+                        col1, col2 = st.columns([1, 3])
+                        col1.write(slot)
+                        if item:
+                            r = EQUIP_RECIPES[item]
+                            col2.write(f"**{item}** 攻+{r['atk']} 防+{r['def']}")
+                        else:
+                            col2.caption("未装备")
+
+        # ========== 5. 人物页 ==========
+        with tab5:
+            st.subheader("人物修炼")
+            realm = REALMS[st.session_state.realm_idx]
+            next_realm = REALMS[st.session_state.realm_idx + 1] if st.session_state.realm_idx < len(
+                REALMS) - 1 else None
+
+            col1, col2 = st.columns(2)
+            col1.metric("当前境界", realm["name"])
+            col2.metric("善恶档位",
+                        "凶戾" if st.session_state.morality <= -60 else
+                        "桀骜" if st.session_state.morality <= -20 else
+                        "本真" if st.session_state.morality <= 19 else
+                        "仁厚" if st.session_state.morality <= 59 else "慈悲"
+                        )
+
+            st.divider()
+            st.caption("灵气进度")
+            progress = min(st.session_state.qi / realm["need_qi"], 1.0)
+            st.progress(progress)
+            st.write(f"{int(st.session_state.qi)} / {realm['need_qi']}")
+
+            base_rate = realm["qi_per_sec"]
+            if "peach_buff" in st.session_state and st.session_state.peach_buff:
+                real_rate = base_rate * st.session_state.peach_buff["rate"]
+                st.caption(f"灵气速度：{real_rate:.1f}/秒（蟠桃 ×{st.session_state.peach_buff['rate']}）")
+            else:
+                st.caption(f"灵气速度：{base_rate}/秒")
+
+            if next_realm:
+                if st.button("尝试突破", type="primary", use_container_width=True,
+                             disabled=st.session_state.qi < realm["need_qi"]):
+                    st.session_state.qi -= realm["need_qi"]
+                    st.session_state.realm_idx += 1
+                    # 解锁地图
+                    for mid, m in MAPS.items():
+                        if st.session_state.realm_idx >= m["realm_idx"]:
+                            st.session_state.unlocked_maps.add(mid)
+                    st.success(f"突破成功！当前境界：{next_realm['name']}")
+                    st.rerun()
+            else:
+                st.info("已达最高境界")
+
+            st.divider()
+            st.subheader("修行时光")
+            d1, d2, d3 = st.columns(3)
+            if d1.button("跳过 1 天"):
+                seconds = 120
+                # 灵气结算
+                rate = base_rate
+                if "peach_buff" in st.session_state and st.session_state.peach_buff:
+                    rate *= st.session_state.peach_buff["rate"]
+                    st.session_state.peach_buff["remain_sec"] -= seconds
+                    if st.session_state.peach_buff["remain_sec"] <= 0:
+                        st.session_state.peach_buff = None
+                st.session_state.qi += rate * seconds
+                st.session_state.game_day += 1
+                st.session_state.today_signed = False
+                st.success("已跳过 1 天")
+                st.rerun()
+
+            if d2.button("跳过 10 天"):
+                seconds = 1200
+                rate = base_rate
+                if "peach_buff" in st.session_state and st.session_state.peach_buff:
+                    rate *= st.session_state.peach_buff["rate"]
+                    st.session_state.peach_buff["remain_sec"] -= seconds
+                    if st.session_state.peach_buff["remain_sec"] <= 0:
+                        st.session_state.peach_buff = None
+                st.session_state.qi += rate * seconds
+                st.session_state.game_day += 10
+                st.session_state.today_signed = False
+                st.success("已跳过 10 天")
+                st.rerun()
+
+            if d3.button("跳过 30 天"):
+                seconds = 3600
+                rate = base_rate
+                if "peach_buff" in st.session_state and st.session_state.peach_buff:
+                    rate *= st.session_state.peach_buff["rate"]
+                    st.session_state.peach_buff["remain_sec"] -= seconds
+                    if st.session_state.peach_buff["remain_sec"] <= 0:
+                        st.session_state.peach_buff = None
+                st.session_state.qi += rate * seconds
+                st.session_state.game_day += 30
+                st.session_state.today_signed = False
+                st.success("已跳过 30 天")
+                st.rerun()
+
+            st.divider()
+            st.subheader("每日签到")
+            if st.button("签到", disabled=st.session_state.today_signed, use_container_width=True):
+                st.session_state.today_signed = True
+                st.session_state.sign_points += 1
+                st.session_state.peaches["普通蟠桃"] += 1
+                st.success("签到成功！签到值 +1，普通蟠桃 ×1")
+                st.rerun()
+            st.caption(f"签到值：{st.session_state.sign_points}")
+
+            st.divider()
+            with st.expander("详细属性"):
+                st.write(f"气血上限：{realm['hp']}")
+                st.write(f"真元上限：{realm['mp']}")
+                st.write(f"基础攻击：{realm['atk']}")
+                st.write(f"基础防御：{realm['def']}")
+                eq_atk = sum(EQUIP_RECIPES[item]["atk"] for item in st.session_state.equip.values() if item)
+                eq_def = sum(EQUIP_RECIPES[item]["def"] for item in st.session_state.equip.values() if item)
+                st.write(f"装备加成：攻击 +{eq_atk}，防御 +{eq_def}")
+                st.write(f"游戏内第 {st.session_state.game_day} 天")
+
+        # ========== 6. 图鉴页 ==========
+        with tab6:
+            st.subheader("图鉴")
+            tab_e, tab_eq, tab_m = st.tabs(["敌人", "装备", "材料"])
+
+            with tab_e:
+                for name, e in ENEMIES.items():
+                    with st.container(border=True):
+                        st.write(f"**{name}**")
+                        st.caption(f"气血 {e['hp']} · 攻击 {e['atk']} · 防御 {e['def']}")
+                        drop_str = "，".join(k for k in e["drop"].keys())
+                        st.caption(f"掉落：{drop_str}")
+
+            with tab_eq:
+                for name, r in EQUIP_RECIPES.items():
+                    with st.container(border=True):
+                        st.write(f"**{name}** 【{r['type']}】")
+                        st.caption(f"攻击 +{r['atk']} · 防御 +{r['def']}")
+                        mat_str = "，".join(f"{k}×{v}" for k, v in r["materials"].items())
+                        st.caption(f"材料：{mat_str}")
+
+            with tab_m:
+                for name, desc in MATERIALS.items():
+                    with st.container():
+                        col1, col2 = st.columns([1, 3])
+                        col1.write(name)
+                        col2.caption(desc)
+
+# ==================== 支线1：三打白骨精 ====================
+elif st.session_state.game_mode == "三打白骨精·经典支线":
     if "current_scene" not in st.session_state:
         st.session_state.current_scene = "scene_1"
     if "free_chat_history" not in st.session_state:
         st.session_state.free_chat_history = []
 
     current = SCENE_DATA[st.session_state.current_scene]
-
-    # 3.0.0 进场直接渲染场景+选项，玩家无需先输入
     st.markdown(f'''
     <div class="scene-box">
         <h4>📖 {current["title"]}</h4>
@@ -367,13 +719,10 @@ if st.session_state.game_mode == "原著线·经典剧情（推荐）":
 
     st.divider()
     st.caption("💬 自由聊天（可选，常见问题不消耗Token）")
-
-    # 自由对话历史
     for item in st.session_state.free_chat_history:
         with st.chat_message(item["role"]):
             st.write(item["content"])
 
-    # 玩家自由输入
     user_input = st.chat_input("自由输入，例如：和八戒搭话 / 问问这是哪")
     if user_input:
         story, pt, ct = get_chat_reply(user_input, current["text"])
@@ -383,13 +732,11 @@ if st.session_state.game_mode == "原著线·经典剧情（推荐）":
         st.session_state.total_completion += ct
         st.rerun()
 
-# ==================== 模式2：开放世界 ====================
+# ==================== 支线2：开放世界 ====================
 else:
     if "openworld_history" not in st.session_state:
         st.session_state.openworld_history = []
-
     st.info("🌍 开放世界模式：完全由AI生成剧情，自由度高，Token消耗较快")
-
     for item in st.session_state.openworld_history:
         with st.chat_message(item["role"]):
             st.write(item["content"])
@@ -403,5 +750,9 @@ else:
         st.session_state.total_completion += ct
         st.rerun()
 
-# ---------------- Token统计面板 ----------------
+# ========== 自动存档 ==========
+if st.session_state.get("started"):
+    auto_save()
+
+# ---------------- Token统计 ----------------
 st.info(f"输入Token：{st.session_state.total_prompt}｜输出Token：{st.session_state.total_completion}")
