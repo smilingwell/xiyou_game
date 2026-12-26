@@ -10,7 +10,10 @@ from dotenv import load_dotenv
 import random
 
 # ========== 导入核心模块 ==========
-from xiyou_story_system import REALMS, MAPS, NODES, PEACHES, MATERIALS, EQUIP_RECIPES, ENEMIES
+from xiyou_story_system import (
+    REALMS, MAPS, NODES, PEACHES, MATERIALS, EQUIP_RECIPES, ENEMIES,
+    karma_tier, KARMA_MIN, KARMA_MAX,
+)
 from start_ui import render_start_screen, render_save_panel, auto_save
 
 # ========== 全局样式 ==========
@@ -261,7 +264,7 @@ if "today_signed" not in st.session_state:
 if "current_map" not in st.session_state:
     st.session_state.current_map = "huaguoshan"
 if "current_story_node" not in st.session_state:
-    st.session_state.current_story_node = "stone_birth"
+    st.session_state.current_story_node = "hgs_chushi"
 if "unlocked_maps" not in st.session_state:
     st.session_state.unlocked_maps = {"huaguoshan"}
 if "materials" not in st.session_state:
@@ -276,6 +279,18 @@ if "story_page" not in st.session_state:
     st.session_state.story_page = "map"
 if "main_tab" not in st.session_state:
     st.session_state.main_tab = 0
+
+# ========== 读档后补齐新字段（旧存档里可能缺新材料/新蟠桃） ==========
+for _mat in MATERIALS:
+    if _mat not in st.session_state.materials:
+        st.session_state.materials[_mat] = 0
+for _peach in PEACHES:
+    if _peach not in st.session_state.peaches:
+        st.session_state.peaches[_peach] = 0
+for _slot in ("武器", "护甲", "饰品"):
+    if _slot not in st.session_state.equip:
+        st.session_state.equip[_slot] = None
+st.session_state.realm_idx = min(int(st.session_state.realm_idx), len(REALMS) - 1)
 
 # 战斗状态
 if "battle_state" not in st.session_state:
@@ -306,7 +321,7 @@ if mode != st.session_state.game_mode:
     st.session_state.qa_cache = {}
     if mode == "猴王出世·养成剧情（主线）":
         st.session_state.story_page = "map"
-        st.session_state.current_story_node = "stone_birth"
+        st.session_state.current_story_node = "hgs_chushi"
     elif mode == "三打白骨精·经典支线":
         st.session_state.current_scene = "scene_1"
         st.session_state.free_chat_history = []
@@ -331,19 +346,74 @@ if st.session_state.game_mode == "猴王出世·养成剧情（主线）":
     if st.session_state.story_page == "story":
         node_id = st.session_state.current_story_node
         if not node_id or node_id not in NODES:
-            st.info("当前地点暂无剧情")
+            st.info("这一章已经走完了。到「据点」页换个地方，或者回据点继续修行。")
             if st.button("返回据点"):
                 st.session_state.story_page = "map"
                 st.rerun()
         else:
             node = NODES[node_id]
             st.subheader(f"📖 {node['title']}")
-            st.write(node["text"])
+
+            # 正文：NODES 里 text 是段落列表
+            text = node["text"]
+            if isinstance(text, str):
+                st.write(text)
+            else:
+                for para in text:
+                    st.write(para)
+
+            if node.get("converge") and node.get("converge_note"):
+                st.caption(f"※ {node['converge_note']}")
+
+            # 上一次选择的回执
+            last_say = st.session_state.get("story_say")
+            if last_say:
+                st.info(last_say)
+                st.session_state.story_say = None
+            last_got = st.session_state.get("story_got")
+            if last_got:
+                st.success("获得：" + "、".join(last_got))
+                st.session_state.story_got = None
+
             st.divider()
             for i, choice in enumerate(node["choices"]):
                 if st.button(choice["text"], key=f"ch_{i}", use_container_width=True):
-                    st.session_state.morality += choice["morality"]
+                    # 1) 善恶值（限制在 -100 ~ 100）
+                    st.session_state.morality = max(
+                        -100, min(100, st.session_state.morality + choice["morality"])
+                    )
+
+                    # 2) 发奖：材料 / 蟠桃 / 灵气
+                    reward = choice.get("reward") or {}
+                    got = []
+                    for mat, num in reward.get("materials", {}).items():
+                        st.session_state.materials[mat] = \
+                            st.session_state.materials.get(mat, 0) + num
+                        got.append(f"{mat}×{num}")
+                    for peach, num in reward.get("peaches", {}).items():
+                        st.session_state.peaches[peach] = \
+                            st.session_state.peaches.get(peach, 0) + num
+                        got.append(f"{peach}×{num}")
+                    if reward.get("qi"):
+                        st.session_state.qi += reward["qi"]
+                        got.append(f"灵气 +{reward['qi']}")
+
+                    # 3) 回执文本
+                    tier_name, _ = karma_tier(st.session_state.morality)
+                    st.session_state.story_say = (
+                        f"{choice.get('say', '')}\n\n"
+                        f"善恶值 {choice['morality']:+d} → {st.session_state.morality}（{tier_name}）"
+                    )
+                    st.session_state.story_got = got
+                    if choice.get("battle"):
+                        st.session_state.story_say += "\n\n⚔ 此战可在「历练」页完成。"
+
+                    # 4) 推进到下一节点
                     st.session_state.current_story_node = choice["next"]
+                    if choice["next"] is None:
+                        st.session_state.story_page = "map"
+
+                    # 5) 按境界解锁地图
                     for mid, m in MAPS.items():
                         if st.session_state.realm_idx >= m["realm_idx"]:
                             st.session_state.unlocked_maps.add(mid)
@@ -756,3 +826,4 @@ if st.session_state.get("started"):
 
 # ---------------- Token统计 ----------------
 st.info(f"输入Token：{st.session_state.total_prompt}｜输出Token：{st.session_state.total_completion}")
+#（注：内容由AI生成）
