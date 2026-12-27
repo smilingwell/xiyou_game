@@ -9,15 +9,38 @@ from openai import OpenAI
 from dotenv import load_dotenv
 import random
 
-# ========== 导入核心模块 ==========
-from xiyou_story_system import (
-    REALMS, MAPS, NODES, PEACHES, MATERIALS, MATERIAL_INFO,
-    EQUIP_RECIPES, ENEMIES, AREAS, AREAS_BY_MAP,
-    QUALITY_TABLE, QUALITY_ORDER, FORGE_TIERS, QI_PER_SHICHEN,
-    SHICHEN_PER_DAY, roll_quality, MAP_UNLOCK_STORY, map_story_ready, LOCKED_MAPS,
-    karma_tier, KARMA_MIN, KARMA_MAX, classify_choice,
-)
-from start_ui import render_start_screen, render_save_panel, auto_save
+# ========== 导入核心模块（带自诊断，适配 Streamlit Cloud） ==========
+# 1) 把自己的所在目录加进模块搜索路径：解决“文件明明在同目录却 ModuleNotFoundError”
+import sys as _sys
+_HERE = os.getcwd()
+try:
+    _HERE = os.path.dirname(os.path.abspath(__file__))
+except NameError:
+    pass
+if _HERE not in _sys.path:
+    _sys.path.insert(0, _HERE)
+
+# 2) 导入失败时不再被 Streamlit 的脱敏红框吞掉，直接把真实原因显示在页面上
+try:
+    from xiyou_story_system import (
+        REALMS, MAPS, NODES, PEACHES, MATERIALS, MATERIAL_INFO,
+        EQUIP_RECIPES, ENEMIES, AREAS, AREAS_BY_MAP,
+        QUALITY_TABLE, QUALITY_ORDER, FORGE_TIERS, QI_PER_SHICHEN,
+        SHICHEN_PER_DAY, roll_quality, MAP_UNLOCK_STORY, map_story_ready, LOCKED_MAPS,
+        karma_tier, KARMA_MIN, KARMA_MAX, classify_choice,
+    )
+    from start_ui import render_start_screen, render_save_panel, auto_save
+except Exception as _import_err:
+    st.error("模块导入失败：" + type(_import_err).__name__ + "：" + str(_import_err))
+    st.write("当前运行目录：" + _HERE)
+    try:
+        st.write("该目录下的文件：" + "、".join(sorted(os.listdir(_HERE))))
+    except Exception:
+        st.write("目录读取失败，请到 Manage app -> Logs 查看完整日志。")
+    st.info("排查提示：若上面文件列表里没有 xiyou_story_system.py 或 start_ui.py，"
+            "说明这两个文件没提交到 GitHub；若文件在但仍报 cannot import name，"
+            "说明服务器上是旧版文件，需重新推送最新的 xiyou_story_system.py。")
+    st.stop()
 
 # ========== 全局样式 ==========
 st.markdown("""

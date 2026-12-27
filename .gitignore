@@ -1,17 +1,24 @@
-.env
-__pycache__/
-*.pyc
+# 虚拟环境 / 缓存 / IDE
 .venv/
 venv/
-save1.json
-save2.json
-save3.json
+__pycache__/
+*.pyc
 .idea/
-# 个人作业与练习文件
-IST25046*.ipynb
-sample.ipynb
-111.py
-See you python.py
-# 旧版本与数据模型
-data/
-models/
+
+# 密钥与本地数据，绝对不能上传
+.env
+ApiKey.txt
+*Key*.txt
+
+# 本地存档
+save_auto.json
+save_1.json
+save_2.json
+save_3.json
+save_4.json
+save_5.json
+save_6.json
+
+# 系统垃圾
+.DS_Store
+Thumbs.db
