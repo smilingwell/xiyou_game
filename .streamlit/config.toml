@@ -1,0 +1,8 @@
+# Streamlit 深色主题：黑底白字
+[theme]
+base = "dark"
+primaryColor = "#2e6e58"
+backgroundColor = "#000000"
+secondaryBackgroundColor = "#141414"
+textColor = "#ffffff"
+font = "sans serif"

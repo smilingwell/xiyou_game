@@ -103,10 +103,10 @@ START_CSS = """
     font-family: "STKaiti", "KaiTi", "Kaiti SC", "FangSong", serif;
     font-size: clamp(3.4rem, 13vw, 5.4rem);
     font-weight: 900;
-    color: #4a2d18;
+    color: #f5e6c4;
     letter-spacing: 0.08em;
     line-height: 1.05;
-    text-shadow: 0 2px 0 rgba(120, 80, 35, 0.12);
+    text-shadow: 0 2px 8px rgba(0, 0, 0, 0.65);
 }
 
 .start-seal {
@@ -128,7 +128,7 @@ START_CSS = """
 
 .start-slogan {
     text-align: center;
-    color: #6b563c;
+    color: #cfc8bb;
     font-family: "STKaiti", "KaiTi", serif;
     font-size: clamp(1.05rem, 4vw, 1.35rem);
     letter-spacing: 0.18em;
@@ -178,10 +178,10 @@ START_CSS = """
 
 .start-wrap .stButton button[kind="secondary"],
 .save-panel .stButton button[kind="secondary"] {
-    background: linear-gradient(180deg, #fdf7e8 0%, #f1e4c8 100%) !important;
-    border: 1.5px solid #b9975b !important;
-    color: #3a2a18 !important;
-    box-shadow: 0 3px 8px rgba(90, 60, 20, .08);
+    background: linear-gradient(180deg, #262626 0%, #171717 100%) !important;
+    border: 1.5px solid #8a6d3b !important;
+    color: #f5f5f5 !important;
+    box-shadow: 0 3px 8px rgba(0, 0, 0, .35);
 }
 
 .start-wrap .stButton button:disabled {
@@ -191,13 +191,13 @@ START_CSS = """
 .start-small-link {
     text-align: center;
     margin-top: 0.8rem;
-    color: #2f6b58;
+    color: #8fdcc7;
     font-weight: 700;
 }
 
 .start-version {
     text-align: center;
-    color: #8a785e;
+    color: #9a9a9a;
     font-size: .95rem;
     margin-top: .8rem;
     letter-spacing: .08em;
@@ -205,7 +205,7 @@ START_CSS = """
 
 .start-disclaimer {
     text-align: center;
-    color: #8a785e;
+    color: #9a9a9a;
     font-size: .78rem;
     line-height: 1.7;
     margin-top: 1.2rem;
@@ -219,10 +219,10 @@ START_CSS = """
 
 /* 存档卡片 */
 .save-panel [data-testid="stVerticalBlockBorderWrapper"] {
-    background: rgba(255, 252, 244, .94) !important;
-    border: 1.5px solid #d8c391 !important;
+    background: rgba(18, 18, 18, .96) !important;
+    border: 1.5px solid #4a3d22 !important;
     border-radius: 18px !important;
-    box-shadow: 0 5px 16px rgba(90, 60, 20, .09) !important;
+    box-shadow: 0 5px 16px rgba(0, 0, 0, .45) !important;
 }
 
 .save-title {
@@ -230,7 +230,7 @@ START_CSS = """
     font-family: "STKaiti", "KaiTi", serif;
     font-size: 2rem;
     font-weight: 900;
-    color: #3d2a18;
+    color: #ffffff;
     margin: .2rem 0 1rem;
 }
 
@@ -238,7 +238,7 @@ START_CSS = """
     font-family: "STKaiti", "KaiTi", serif;
     font-size: 1.25rem;
     font-weight: 900;
-    color: #3d2a18;
+    color: #f0e6d2;
     border-left: 4px solid #2e6e58;
     padding-left: .6rem;
     margin: .8rem 0 .6rem;
@@ -256,8 +256,8 @@ START_CSS = """
     height: 46px;
     flex: 0 0 46px;
     border-radius: 50%;
-    background: #e8d9b8;
-    border: 1.5px solid #c7a35c;
+    background: #2a2518;
+    border: 1.5px solid #8a6d3b;
     display: flex;
     align-items: center;
     justify-content: center;
@@ -267,7 +267,7 @@ START_CSS = """
 .save-name {
     font-size: 1.15rem;
     font-weight: 900;
-    color: #3a2a18;
+    color: #f5f5f5;
     line-height: 1.2;
 }
 
@@ -276,22 +276,22 @@ START_CSS = """
     margin-top: .15rem;
     padding: .08rem .55rem;
     border-radius: 999px;
-    background: #dff1ec;
-    border: 1px solid #9fc9bd;
-    color: #246b58;
+    background: #123028;
+    border: 1px solid #2e6e58;
+    color: #8fe0c8;
     font-size: .86rem;
     font-weight: 700;
 }
 
 .save-meta {
-    color: #76644c;
+    color: #b8b8b8;
     font-size: .92rem;
     line-height: 1.6;
     margin: .35rem 0 .7rem;
 }
 
 .empty-save {
-    color: #9a886d;
+    color: #888888;
     text-align: center;
     padding: .8rem 0;
     font-family: "STKaiti", "KaiTi", serif;

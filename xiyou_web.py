@@ -45,9 +45,19 @@ except Exception as _import_err:
 # ========== 全局样式 ==========
 st.markdown("""
 <style>
-html, body, [class*="css"]  {
+/* ===== 黑底白字主题（2026-12-27） ===== */
+:root {
+    --background-color: #000000;
+    --secondary-background-color: #141414;
+    --text-color: #ffffff;
+}
+html, body, [class*="css"] {
     font-size: 17px;
-    color: #222222;
+    color: #f5f5f5 !important;
+}
+.stApp {
+    background-color: #000000 !important;
+    color: #ffffff !important;
 }
 .block-container {
     max-width: 900px;
@@ -56,36 +66,158 @@ html, body, [class*="css"]  {
 }
 h1, h2, h3 {
     font-weight: 700;
-    color: #111111;
+    color: #ffffff !important;
     margin-bottom: 0.8rem;
 }
 h2 { font-size: 1.5rem; }
 h3 { font-size: 1.2rem; }
+
+/* 正文、说明、引用、表格统一白字 */
+.stMarkdown, .stCaption, .stText, .stAlert, .stJson,
+[data-testid="stMarkdownContainer"],
+[data-testid="stCaptionContainer"] {
+    color: #f5f5f5 !important;
+}
+.stMarkdown a, .stMarkdown a:visited {
+    color: #8fc7ff !important;
+}
+.stAlert {
+    background-color: #161616 !important;
+    border: 1px solid #3a3a3a !important;
+}
+.stAlert * {
+    color: #f5f5f5 !important;
+}
+
+/* 卡片 / 边框容器 */
+[data-testid="stVerticalBlockBorderWrapper"],
+[data-testid="stExpander"] {
+    background-color: #121212 !important;
+    border: 1px solid #333333 !important;
+    border-radius: 12px !important;
+}
+[data-testid="stExpander"] details summary,
+[data-testid="stExpander"] summary {
+    color: #ffffff !important;
+}
+
+/* 按钮：默认深色，主按钮保持醒目的红绿国风色 */
 .stButton > button {
     width: 100%;
     padding: 0.5rem 0.8rem;
     font-size: 15px;
     border-radius: 8px;
+    background-color: #1f1f1f !important;
+    color: #ffffff !important;
+    border: 1px solid #4a4a4a !important;
 }
+.stButton > button:hover {
+    background-color: #2c2c2c !important;
+    border-color: #8a6d3b !important;
+    color: #ffffff !important;
+}
+.stButton > button[kind="primary"] {
+    background: linear-gradient(180deg, #2e6e58 0%, #1e4d3f 100%) !important;
+    border: 1px solid #c8a45d !important;
+    color: #fff8df !important;
+}
+.stButton > button[kind="primary"]:hover {
+    background: linear-gradient(180deg, #388167 0%, #245c4b 100%) !important;
+    color: #ffffff !important;
+}
+.stButton > button:disabled {
+    background-color: #171717 !important;
+    color: #777777 !important;
+    border-color: #2c2c2c !important;
+}
+
+/* 输入框 / 下拉框 / 数字框 */
+.stTextInput input, .stTextArea textarea,
+.stNumberInput input, .stSelectbox [data-baseweb="select"] > div,
+.stMultiSelect [data-baseweb="select"] > div,
+.stChatInput > div {
+    background-color: #161616 !important;
+    color: #ffffff !important;
+    border-color: #4a4a4a !important;
+}
+.stChatInput textarea, .stChatInput input {
+    color: #ffffff !important;
+}
+.stChatInput button {
+    background-color: #2e6e58 !important;
+    color: #ffffff !important;
+}
+.stTextInput input::placeholder, .stTextArea textarea::placeholder {
+    color: #888888 !important;
+}
+[data-baseweb="select"] [data-baseweb="menu"],
+[data-baseweb="popover"] {
+    background-color: #1a1a1a !important;
+    color: #ffffff !important;
+}
+[data-baseweb="select"] [role="option"] {
+    color: #ffffff !important;
+    background-color: #1a1a1a !important;
+}
+[data-baseweb="select"] [role="option"]:hover,
+[data-baseweb="select"] [role="option"][aria-selected="true"] {
+    background-color: #2e4a40 !important;
+}
+
+/* 标签页 */
 .stTabs [data-baseweb="tab-list"] {
     gap: 2px;
 }
 .stTabs [data-baseweb="tab"] {
     height: 3rem;
     border-radius: 8px 8px 0 0;
+    color: #bbbbbb !important;
 }
+.stTabs [data-baseweb="tab"][aria-selected="true"] {
+    color: #ffffff !important;
+}
+.stTabs [data-baseweb="tab-highlight"] {
+    background-color: #c8a45d !important;
+}
+
 hr {
     margin: 1rem 0;
-    border-color: #dddddd;
+    border-color: #333333 !important;
 }
 .battle-log {
-    background: #f8f5ed;
+    background: #141414 !important;
+    color: #eeeeee !important;
+    border: 1px solid #333333;
     padding: 0.8rem;
     border-radius: 8px;
     height: 200px;
     overflow-y: auto;
     font-size: 14px;
     line-height: 1.6;
+}
+
+/* 数据表 / 指标卡 */
+.stDataFrame, .stTable {
+    background-color: #121212 !important;
+}
+.stDataFrame table, .stTable table {
+    color: #f0f0f0 !important;
+}
+[data-testid="stMetric"], [data-testid="stMetricValue"],
+[data-testid="stMetricLabel"] {
+    color: #ffffff !important;
+}
+.stMetric label {
+    color: #bbbbbb !important;
+}
+
+/* 侧边栏 */
+[data-testid="stSidebar"] {
+    background-color: #0d0d0d !important;
+    border-right: 1px solid #2a2a2a;
+}
+[data-testid="stSidebar"] * {
+    color: #f0f0f0 !important;
 }
 </style>
 """, unsafe_allow_html=True)
@@ -488,15 +620,16 @@ st.set_page_config(
 
 st.markdown("""
 <style>
-    .stApp { background-color: #fff8dd; }
+    .stApp { background-color: #000000 !important; }
     .stChatInput > div { border-radius: 20px; }
     button { border-radius: 12px !important; }
     .scene-box {
-        background: #fff;
+        background: #141414 !important;
+        color: #f5f5f5 !important;
         padding: 20px;
         border-radius: 16px;
         margin-bottom: 16px;
-        border: 1px solid #e8d8a8;
+        border: 1px solid #3a3a3a;
     }
 </style>
 """, unsafe_allow_html=True)
